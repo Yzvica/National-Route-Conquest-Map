@@ -45,6 +45,15 @@ describe("planNavi", () => {
     expect(plan.waypoints[plan.waypoints.length - 1]).toMatchObject({ lon: 140.0574, lat: 38.09 });
   });
 
+  it("ほぼ平行に並ぶだけの別の道は、近くてもつながない(行き止まりの端はつなぐ)", () => {
+    // 国道135号(東西 9km)と、その 78m 北を平行に走る県道(東西 11km)。途中に交わる所はない
+    const kok = straight("k", ["135"], [140.0, 38.0], [140.1, 38.0]);
+    const pref = straight("p", ["14-740"], [139.99, 38.0007], [140.11, 38.0007]);
+    const plan = ok(planNavi(new RoadGraph([...kok, ...pref]), [{ lon: 140.05, lat: 38.0 }, { lon: 140.03, lat: 38.0007 }]));
+    // 真横に移るのではなく、135号の端(行き止まり)まで行ってから県道に移る
+    expect(plan.length).toBeGreaterThan(5000);
+  });
+
   it("まっすぐな道では経由地を間隔の上限ごと、曲がりくねった道では細かく置く", () => {
     const flat = ok(planNavi(new RoadGraph(straight("s", ["4"], [140.0, 38.0], [140.4, 38.0])), [{ lon: 140.0, lat: 38.0 }, { lon: 140.4, lat: 38.0 }]));
     // 約35km を 7km ごと

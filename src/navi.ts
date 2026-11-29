@@ -155,6 +155,12 @@ export function dist(a: LonLat, b: LonLat): number {
 const STEP = 100;
 /** 立体交差では国道どうしが点を共有しないので、近く(この距離 m 以内)の別の国道とつなぐ */
 const LINK_DIST = 120;
+/**
+ * ほぼ平行(向きの差がこの度数未満)に並ぶ別の道は、つながないことにする(どちらかが行き止まりなら除く)。
+ * 立体交差のつなぎは道が交わる所で要るが、並んで走るだけの道(真鶴の県道740号と国道135号、80m 離れて並ぶ)を
+ * つなぐと、実際には無い道を通る道筋になる(2026-11-29 伊豆で案内された)
+ */
+const LINK_PARALLEL = 30;
 /** そのつなぎを使うときの上乗せ(m)。つながっている道があればそちらを選ぶように */
 const LINK_COST = 300;
 /** 一般道でつなぐ距離の上限(m、直線) */
@@ -216,6 +222,9 @@ export class RoadGraph {
   private readonly expNode: boolean[] = [];
   /** 区間(データの道)の上の点 */
   private readonly segNode: boolean[] = [];
+  /** 点の道の向き(0〜180 度。南北が 0)と、つながるデータの道の辺の数(近くの道とのつなぎを決めるのに使う) */
+  private readonly nodeDir: number[] = [];
+  private readonly nodeDeg: number[] = [];
   /** 一時的に足した点・辺(planNavi の間だけ。終わったら戻す) */
   private tempEdges: number[] = [];
   private baseSize = 0;
@@ -264,12 +273,36 @@ export class RoadGraph {
       for (let k = 1; k <= n; k++) {
         const p: LonLat = k === n ? c[i + 1] : [c[i][0] + ((c[i + 1][0] - c[i][0]) * k) / n, c[i][1] + ((c[i + 1][1] - c[i][1]) * k) / n];
         const cur = this.node(p, routes, exp, seg);
-        if (cur !== prev) edge(prev, cur, d / n);
+        if (cur !== prev) {
+          edge(prev, cur, d / n);
+          if (seg && !exp) this.noteDir(prev, cur);
+        }
         prev = cur;
         out.push(cur);
       }
     }
     return out;
+  }
+
+  /** データの道の辺 a-b の向きと数を、両端の点に覚える */
+  private noteDir(a: number, b: number) {
+    const k = Math.cos(((this.lat[a] + this.lat[b]) / 2) * RAD);
+    const deg = Math.atan2((this.lon[b] - this.lon[a]) * k, this.lat[b] - this.lat[a]) / RAD;
+    const axial = ((deg % 180) + 180) % 180;
+    for (const i of [a, b]) {
+      this.nodeDir[i] = axial;
+      this.nodeDeg[i] = (this.nodeDeg[i] ?? 0) + 1;
+    }
+  }
+
+  /** 近くの別の道の点 i と j をつないでよいか。ほぼ平行に並ぶだけの道はつながない(どちらかが行き止まりならつなぐ) */
+  private linkable(i: number, j: number): boolean {
+    if ((this.nodeDeg[i] ?? 0) <= 1 || (this.nodeDeg[j] ?? 0) <= 1) return true;
+    const a = this.nodeDir[i];
+    const b = this.nodeDir[j];
+    if (a === undefined || b === undefined) return true;
+    const diff = Math.abs(a - b);
+    return Math.min(diff, 180 - diff) >= LINK_PARALLEL;
   }
 
   /** 点の近くの点(radius m 以内)を近い順に。pred で絞る */
@@ -586,7 +619,7 @@ export class RoadGraph {
           for (const j of g.get(`${gx + dx},${gy + dy}`) ?? []) {
             if (j === i || this.expNode[j] || shares(this.nodeRoutes[i], this.nodeRoutes[j])) continue;
             const d = dist(this.pos(i), this.pos(j));
-            if (d > LINK_DIST) continue;
+            if (d > LINK_DIST || !this.linkable(i, j)) continue;
             const key = [...this.nodeRoutes[j]].sort().join(",");
             const list = near.get(key);
             if (list) list.push([j, d]);
