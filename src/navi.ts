@@ -247,8 +247,8 @@ export class RoadGraph {
       this.segBase.push(base(s));
       this.segPair.push(s.pair ? (index.get(s.pair) ?? -1) : -1);
       const c = s.coords;
-      // 上下線が別の道は一方通行(点の並びの向きに進む)
-      const oneway = !!s.pair;
+      // 上下線が別の道と、反対車線の無い一方通行は、点の並びの向きにだけ進む
+      const oneway = !!s.pair || !!s.oneway;
       const exp = isExpSegment(s);
       this.addLine(c, s.routes, exp, (a, b, d) => {
         this.adj[a].push({ to: b, w: d * wk, seg: si });

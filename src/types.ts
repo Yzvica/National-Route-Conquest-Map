@@ -55,6 +55,11 @@ export interface Segment {
    * どちらかを走れば制覇とし、距離は上下線で半分ずつ数える
    */
   pair?: string;
+  /**
+   * 反対車線が見つからない一方通行の区間(点の並びの向きにだけ進める)。ナビが逆走しないように使う。
+   * 上下線の組(pair)の区間には付けない。古いデータにはない
+   */
+  oneway?: boolean;
   /** 点線国道の区間の OSM の highway の値(path, track など。ないときは "none")。古いデータにはない */
   hw?: string;
   /**
