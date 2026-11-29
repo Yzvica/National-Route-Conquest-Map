@@ -72,6 +72,22 @@ describe("planNavi", () => {
     expect(curvy.waypoints.length).toBeGreaterThan(15);
   });
 
+  it("反対車線の無い一方通行の道は、逆向きに通らない", () => {
+    // 東向きの一方通行の県道(1km)と、それを迂回する南側の道(東西 1km を南へ 300m 振って)
+    const ow = straight("o", ["22-18"], [139.0, 35.0], [139.011, 35.0], { oneway: true });
+    const around: Segment[] = [
+      seg("a-0", ["22-18"], [[139.011, 35.0], [139.011, 34.997]]),
+      seg("a-1", ["22-18"], [[139.011, 34.997], [139.0, 34.997]]),
+      seg("a-2", ["22-18"], [[139.0, 34.997], [139.0, 35.0]]),
+    ];
+    // 東から西へ: 一方通行を逆走せず、南の道を回る
+    const west = ok(planNavi(new RoadGraph([...ow, ...around]), [{ lon: 139.011, lat: 35.0 }, { lon: 139.0, lat: 35.0 }]));
+    expect(west.length).toBeGreaterThan(1500);
+    // 西から東へは一方通行をそのまま通る
+    const east = ok(planNavi(new RoadGraph([...ow, ...around]), [{ lon: 139.0, lat: 35.0 }, { lon: 139.011, lat: 35.0 }]));
+    expect(east.length).toBeLessThan(1200);
+  });
+
   it("上下線が別の道は、進む向きの車線を通る", () => {
     // 北向き(x=140.0)と南向き(x=140.0003)の車線。南向きの車線の上の点を選んでも、北へ行くなら北向きを使う
     const up = straight("u", ["6"], [140.0, 38.0], [140.0, 38.05], { pair: "d-0" });

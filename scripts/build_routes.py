@@ -216,6 +216,12 @@ def find_pairs(segments: list[dict], raw: dict[str, list[tuple[float, float]]], 
             s["pair"] = segments[j]["id"]
             segments[j].setdefault("pair", s["id"])
 
+    # 反対車線が見つからない一方通行(町なかの一方通行の県道など)も、ナビが逆向きに通らないよう印を付ける。
+    # 上下線の組(pair)と違い、距離は1本ぶん数える
+    for s in segments:
+        if s["id"] in oneway and "pair" not in s:
+            s["oneway"] = True
+
 
 def nickname(tags: dict) -> str:
     """区間の通称(「青梅街道」「○○バイパス」など)。name・loc_name・alt_name のうち、番号だけの名前や橋の名前でない最初のもの"""
