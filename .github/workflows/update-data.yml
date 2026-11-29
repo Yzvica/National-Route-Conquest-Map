@@ -26,6 +26,10 @@ on:
         description: "作ったデータをリリースに置く(外すと作るだけで、ログで確認する)"
         type: boolean
         default: true
+      tag:
+        description: "置くリリースの名前(確かめるときは route-data-test などにすると、アプリが使うデータを変えずに置ける)"
+        required: false
+        default: "route-data"
       refs:
         description: "overpass のときの対象国道番号(空欄なら全部。例: 1 20 246)"
         required: false
@@ -196,11 +200,12 @@ jobs:
         if: inputs.upload
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || 'route-data' }}
         run: |
           ls -lh routes.json expressways.json prefectures.json prefroads.tar.gz railways.json.gz || true
-          gh release view route-data >/dev/null 2>&1 || \
-            gh release create route-data --title "国道データ" --notes "build_routes.py で生成した国道データ"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "国道データ($TAG)" --notes "build_routes.py で生成した国道データ"
           # 作ったものだけ置く(高速道路・都道府県道・都道府県は Geofabrik から作ったときだけできる)
           for f in routes.json expressways.json prefectures.json prefroads.tar.gz railways.json.gz; do
-            if [ -f "$f" ]; then gh release upload route-data "$f" --clobber; fi
+            if [ -f "$f" ]; then gh release upload "$TAG" "$f" --clobber; fi
           done
