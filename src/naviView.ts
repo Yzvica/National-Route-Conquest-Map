@@ -272,6 +272,9 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel): Promise<Ro
   // 点線国道(歩道・山道のことがある)・海上区間・旧道は通らない
   let segs = segmentsIn(data.segments, box).filter((s) => !s.cats.some((c) => c === "dotted" || c === "ferry" || c === "old"));
   let expressway: ExpresswayExtras | undefined;
+  // 交わる所が点を共有しているデータ(読んだ全部が topology のとき)なら、交差点とランプでだけ曲がる
+  let topo = !!data.topology;
+  const links: number[][] = [...(data.links ?? [])];
   if (m === "exp") {
     const ex = await expresswayIn(expBboxOf(points));
     // 国道の自動車専用道路(高速道路のデータにもある同じ道)は、高速道路として扱う(ランプでだけ乗り降りする)
@@ -287,6 +290,8 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel): Promise<Ro
     for (const code of prefsInBox(idx, box)) {
       const d = await ctx.loadPref(code);
       if (!d) continue;
+      topo &&= !!d.topology;
+      for (const l of d.links ?? []) links.push(l);
       for (const [ref, r] of Object.entries(d.routes)) if (r.name) prefNames.set(ref, r.name);
       // 県境の道は両方のファイルにある
       for (const s of segmentsIn(d.segments, box))
@@ -297,7 +302,13 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel): Promise<Ro
     }
   }
   const weight = cov ? freshWeight(roadWeight, freshOf(cov), FRESH_BONUS[f]) : roadWeight;
-  const graph = new RoadGraph(segs, { free: m === "free" || m === "exp", expressway, weight, baseWeight: roadWeight });
+  const graph = new RoadGraph(segs, {
+    free: m === "free" || m === "exp",
+    expressway,
+    weight,
+    baseWeight: roadWeight,
+    topology: topo ? { links } : undefined,
+  });
   graphCache = { data, box: key, mode: m, fresh: f, cov, graph };
   return graph;
 }

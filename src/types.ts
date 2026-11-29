@@ -109,6 +109,13 @@ export interface RouteData {
   uncounted?: LonLat[][];
   /** 高速道路のデータだけにある、JCT のランプ(本線どうしをつなぐもの)の線。ここも「近くの高速道路」とみなす。古いデータにはない */
   jct?: LonLat[][];
+  /**
+   * 国道・都道府県道のデータで、道が交わる所(交差点)の点を区間に残してあれば 1(scripts/add_junctions.py)。
+   * このときナビは、点を共有している所とランプ(links)でだけ別の道に曲がる。古いデータにはない
+   */
+  topology?: number;
+  /** ランプでつながる所 [出る点の経度, 緯度, 入る点の経度, 緯度, 長さ m](topology のデータだけ) */
+  links?: number[][];
 }
 
 export interface Ramp {

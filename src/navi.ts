@@ -163,6 +163,14 @@ const LINK_DIST = 120;
 const LINK_PARALLEL = 30;
 /** そのつなぎを使うときの上乗せ(m)。つながっている道があればそちらを選ぶように */
 const LINK_COST = 300;
+/**
+ * 交わる所が点を共有しているデータ(topology)では、近くの道とつなぐのは行き止まりの点だけ、この距離(m)以内。
+ * 道の途中どうしは、点を共有している所(交差点)とランプ(links)でだけつながる。立体交差で曲がらないように
+ * (2026-11-29 函南: 伊豆縦貫道(国道1号)の下をくぐる県道142号へ曲がる案内が出た)
+ */
+const END_LINK_DIST = 60;
+/** ランプ(links)を通るときの上乗せ(m) */
+const RAMP_COST = 100;
 /** 一般道でつなぐ距離の上限(m、直線) */
 const FREE_RADIUS = 2500;
 /** 一般道の重み: 直線距離のこの倍 + FREE_COST。実際の道は直線の1.3倍くらいなので、都道府県道よりさらに避ける */
@@ -209,6 +217,12 @@ export interface RoadGraphOptions {
    * 高速道路はランプ(と本線の端)でだけ下の道とつなぐ。近くの道との「つなぎ」や一般道では、高速道路につながない
    */
   expressway?: ExpresswayExtras;
+  /**
+   * 交わる所が点を共有しているデータ(scripts/add_junctions.py で作ったもの。データの topology が 1)。
+   * links はランプでつながる所 [出る点の経度, 緯度, 入る点の経度, 緯度, 長さ m]。
+   * 指定すると、近くの別の道を「つなぎ」でつなぐのは行き止まりの点だけにする
+   */
+  topology?: { links: number[][] };
 }
 
 /** 国道のデータから作った道のつながり */
@@ -256,7 +270,10 @@ export class RoadGraph {
       });
     });
     if (opts.expressway) this.addExpressway(opts.expressway);
-    this.linkNearby();
+    if (opts.topology) {
+      this.linkNearby(END_LINK_DIST, true);
+      this.addLinks(opts.topology.links);
+    } else this.linkNearby(LINK_DIST, false);
     if (opts.free) this.linkEnds();
     this.baseSize = this.size;
   }
@@ -604,7 +621,21 @@ export class RoadGraph {
     return g;
   }
 
-  private linkNearby() {
+  /** ランプでつながる所。両端がデータの道の点にあるものだけ(点は add_junctions.py が区間に入れてある) */
+  private addLinks(links: number[][]) {
+    for (const [x1, y1, x2, y2, len] of links) {
+      const a = this.ids.get(`${Math.round(x1 * 1e5)},${Math.round(y1 * 1e5)}`);
+      const b = this.ids.get(`${Math.round(x2 * 1e5)},${Math.round(y2 * 1e5)}`);
+      if (a === undefined || b === undefined || a === b || this.expNode[a] || this.expNode[b]) continue;
+      this.adj[a].push({ to: b, w: len + RAMP_COST, seg: SEG_LINK });
+    }
+  }
+
+  /**
+   * 近くの別の道の点とつなぐ(立体交差や、データの道の切れ目のため)。
+   * endsOnly のときは、どちらかが行き止まりの点のときだけ(交わる所が点を共有しているデータ)
+   */
+  private linkNearby(maxDist: number, endsOnly: boolean) {
     const cell = 0.002;
     const g = this.grid(cell);
     for (let i = 0; i < this.size; i++) {
@@ -619,7 +650,8 @@ export class RoadGraph {
           for (const j of g.get(`${gx + dx},${gy + dy}`) ?? []) {
             if (j === i || this.expNode[j] || shares(this.nodeRoutes[i], this.nodeRoutes[j])) continue;
             const d = dist(this.pos(i), this.pos(j));
-            if (d > LINK_DIST || !this.linkable(i, j)) continue;
+            if (d > maxDist) continue;
+            if (endsOnly ? (this.nodeDeg[i] ?? 0) > 1 && (this.nodeDeg[j] ?? 0) > 1 : !this.linkable(i, j)) continue;
             const key = [...this.nodeRoutes[j]].sort().join(",");
             const list = near.get(key);
             if (list) list.push([j, d]);
