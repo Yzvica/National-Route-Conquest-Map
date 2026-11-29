@@ -54,6 +54,45 @@ describe("planNavi", () => {
     expect(plan.length).toBeGreaterThan(5000);
   });
 
+  describe("交わる所が点を共有しているデータ(topology)", () => {
+    // 国道1号(東西)と、交点 (140.0523, 38.0) で 1号をくぐる県道142号(南北)。1号のもう少し東 (140.08) には、点を共有する交差点で県道150号
+    const kok = straight("k", ["1"], [140.0, 38.0], [140.1, 38.0]);
+    const under = straight("u", ["22-142"], [140.0523, 37.99], [140.0523, 38.01]);
+    const cross = [seg("c-0", ["22-150"], [[140.08, 37.99], [140.08, 38.0]]), seg("c-1", ["22-150"], [[140.08, 38.0], [140.08, 38.01]])];
+    const kokAt = (x: number) => kok.map((s) => (s.coords[0][0] < x && s.coords[1][0] > x ? { ...s, coords: [s.coords[0], [x, 38.0] as LonLat, s.coords[1]] } : s));
+    const from = { lon: 140.0, lat: 38.0 };
+    const to = { lon: 140.0523, lat: 38.01 };
+
+    it("立体交差(点を共有しない)では曲がらない", () => {
+      // 前のやり方では交点でそのまま曲がる
+      const old = ok(planNavi(new RoadGraph([...kok, ...under]), [from, to]));
+      expect(old.length).toBeLessThan(7000);
+      // 1号の端からも県道の端からも遠いので、道筋が作れない(つながっていない)
+      expect(planNavi(new RoadGraph([...kok, ...under], { topology: { links: [] } }), [from, to])).toHaveProperty("error");
+    });
+
+    it("点を共有する交差点では曲がれる", () => {
+      const plan = ok(planNavi(new RoadGraph([...kokAt(140.08), ...cross], { topology: { links: [] } }), [from, { lon: 140.08, lat: 38.01 }]));
+      expect(plan.routes).toEqual(["1", "22-150"]);
+      expect(plan.length).toBeLessThan(10500);
+    });
+
+    it("ランプ(links)でつながっていれば、ランプを通って乗り換える", () => {
+      // 1号の (140.045, 38.0) から県道142号の (140.0523, 38.003) へのランプ
+      const segs = [...kokAt(140.045), ...under.map((s) => (s.coords[0][1] < 38.003 && s.coords[1][1] > 38.003 ? { ...s, coords: [s.coords[0], [140.0523, 38.003] as LonLat, s.coords[1]] } : s))];
+      const plan = ok(planNavi(new RoadGraph(segs, { topology: { links: [[140.045, 38.0, 140.0523, 38.003, 700]] } }), [from, to]));
+      expect(plan.routes).toEqual(["1", "22-142"]);
+      expect(plan.length).toBeLessThan(7000);
+    });
+
+    it("行き止まりの端は、近くの道につなぐ(データの切れ目)", () => {
+      // 県道の南の端が、1号の 40m 北で途切れている
+      const stub = straight("s", ["22-160"], [140.02, 38.00036], [140.02, 38.01]);
+      const plan = ok(planNavi(new RoadGraph([...kok, ...stub], { topology: { links: [] } }), [from, { lon: 140.02, lat: 38.01 }]));
+      expect(plan.routes).toEqual(["1", "22-160"]);
+    });
+  });
+
   it("まっすぐな道では経由地を間隔の上限ごと、曲がりくねった道では細かく置く", () => {
     const flat = ok(planNavi(new RoadGraph(straight("s", ["4"], [140.0, 38.0], [140.4, 38.0])), [{ lon: 140.0, lat: 38.0 }, { lon: 140.4, lat: 38.0 }]));
     // 約35km を 7km ごと
