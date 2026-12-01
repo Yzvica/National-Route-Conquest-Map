@@ -262,6 +262,24 @@ describe("高速も使う", () => {
     expect(g.routesNear({ lon: 140.25, lat: 38.0202 })).toEqual([]);
   });
 
+  it("ランプは進む向きの合う車線につなぐ(すぐそばでも反対車線にはつながない)", () => {
+    // 東行きの出口。始まりは上り(西行き)の線のほうが近い
+    const nearWest = { ramps: [ramps.ramps[0], { k: "out" as const, c: [[140.37, 38.02022], [140.38, 38.01], [140.38, 38.0]] as LonLat[] }] };
+    const plan = ok(planNavi(new RoadGraph(segs, { free: true, expressway: nearWest }), [from, to], { free: true }));
+    expect(plan.routes).toContain(E);
+    expect(plan.path.some(([, lat]) => Math.abs(lat - 38.0203) < 1e-6)).toBe(false);
+  });
+
+  it("上下線をつなぐ短い道(JCT のデータ)で反対車線へ乗り移って戻らない", () => {
+    // 西行きにだけ 140.30 の出口があり、140.33 に上下線をつなぐ短い線がある。東行きから乗り移って戻れば近いが、走れない
+    const x = {
+      ramps: [...ramps.ramps, { k: "out" as const, c: [[140.3, 38.0203], [140.29, 38.01], [140.29, 38.0]] as LonLat[] }],
+      jct: [[[140.33, 38.02], [140.33, 38.0203]]] as LonLat[][],
+    };
+    const plan = ok(planNavi(new RoadGraph(segs, { free: true, expressway: x }), [from, { lon: 140.29, lat: 38.0 }], { free: true }));
+    expect(plan.path.some(([lon, lat]) => Math.abs(lat - 38.0203) < 1e-6 && lon > 140.3)).toBe(false);
+  });
+
   it("compareRef は国道 → 都道府県道 → 高速道路 → 一般道の順", () => {
     expect([FREE_REF, E, "4-22", "4"].sort(compareRef)).toEqual(["4", "4-22", E, FREE_REF]);
   });

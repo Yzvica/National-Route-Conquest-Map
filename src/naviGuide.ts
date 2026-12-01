@@ -95,6 +95,37 @@ export function turnWord(angle: number): string {
 /** 分かれ道(ランプ・JCT)の言葉。ほとんど曲がらないので左右だけ言う */
 const forkWord = (angle: number) => (Math.abs(angle) < 3 ? "" : angle > 0 ? "右方向" : "左方向");
 
+/** 分かれ道の左右を決めるため、分かれた先を見る所(m)と、分かれたとみなす横のずれ(m) */
+const FORK_LOOK = [20, 30, 40, 50, 60, 80, 100];
+const FORK_SIDE = 4;
+
+/**
+ * 分かれ道(ランプ・JCT・高速の入口)で、どちらへ分かれるかの向き(度。右がプラス)。
+ * 分かれる手前の進む向きに対して、少し先の道筋が左右どちらへずれたかで決める。
+ * ランプは分かれたあと逆へ大きく回り込むこと(トランペット型のループなど)があるので、
+ * 先の向きの変わり方(turnAngle)ではなく、分かれた直後の横のずれを見る。
+ * from は手前の向きを測る所(高速の入口では、ランプの始まりの手前の下の道の点。そこからランプの始まりへは
+ * 直線でつないでいるだけなので、その線の向きは使わない)。from を渡したときは、ランプの始まり(m)の横のずれから見る
+ */
+export function forkAngle(path: LonLat[], acc: number[], m: number, from = m): number {
+  const p = pointAt(path, acc, from);
+  const a = pointAt(path, acc, from - 50);
+  if (dist(a, p) < 1) return 0;
+  const h = bearing(a, p) * RAD;
+  const k = Math.cos(p[1] * RAD);
+  let ang = 0;
+  for (const d of from < m ? [0, ...FORK_LOOK] : FORK_LOOK) {
+    const q = pointAt(path, acc, m + d);
+    const dx = (q[0] - p[0]) * k * 111320;
+    const dy = (q[1] - p[1]) * 110950;
+    const fwd = dx * Math.sin(h) + dy * Math.cos(h);
+    const side = dx * Math.cos(h) - dy * Math.sin(h);
+    ang = Math.atan2(side, Math.max(fwd, 1)) / RAD;
+    if (Math.abs(side) >= FORK_SIDE) break;
+  }
+  return ang;
+}
+
 /** m の所の点の添字(acc が m 以上になる最初の点) */
 function indexAt(acc: number[], m: number): number {
   let lo = 0;
@@ -176,13 +207,15 @@ export function buildGuide(plan: NaviPlan, name: string, routeName: (ref: string
   for (const e of plan.expSpans) {
     // 乗る: 高速道路の区間の始まり。名前はその先の最初の高速道路
     const first = spans.find((s) => isExpRef(s.ref) && s.to > e.from + 1 && s.from < e.to);
-    const angle = turnAngle(path, acc, e.from, 60);
+    // 下の道からランプへ移る所(ランプの始まりの1つ手前の点。下の道の上)で、ランプが左右どちらにあるか
+    const k0 = indexAt(acc, e.from);
+    const angle = forkAngle(path, acc, e.from, k0 > 0 && e.from - acc[k0 - 1] < 200 ? acc[k0 - 1] : e.from);
     const nm = nameOf(first?.ref);
     cands.push({ m: e.from, kind: "enterExp", angle, text: [forkWord(angle), `${nm || "高速道路"}の入口`].filter(Boolean).join("、"), road: nm, rank: 3 });
     // 区間の中のランプ: 本線から出る所。降りる(区間の終わりまでランプだけ)か JCT
     for (const r of plan.rampSpans) {
       if (r.from <= e.from + 1 || r.from >= e.to - 1) continue;
-      const a = turnAngle(path, acc, r.from, 100);
+      const a = forkAngle(path, acc, r.from);
       const next = spans.find((s) => s.from >= r.to - 1 && s.ref !== FREE_REF);
       const exiting = r.to >= e.to - 1 || !spans.some((s) => isExpRef(s.ref) && s.from >= r.to - 1 && s.from < e.to - 1);
       if (exiting) {
