@@ -146,6 +146,24 @@ export type NaviResult = NaviPlan | { error: string; leg?: number };
 
 const RAD = Math.PI / 180;
 /** 2点の距離(m)。狭い範囲なので平面で近似する */
+/** a から b への方位(度。北が 0、東が 90) */
+export function bearingOf(a: LonLat, b: LonLat): number {
+  const x = (b[0] - a[0]) * Math.cos(((a[1] + b[1]) / 2) * RAD);
+  return Math.atan2(x, b[1] - a[1]) / RAD;
+}
+
+/** 角度を -180〜180 度にする */
+export const norm180 = (d: number) => ((((d + 180) % 360) + 360) % 360) - 180;
+
+/** 線の端から内へ RAMP_HEAD_LEN m ほど進む向き(atStart なら最初の点から、でなければ最後の点から) */
+function lineHead(c: LonLat[], atStart: boolean): number {
+  const n = c.length;
+  const at = (k: number) => (atStart ? c[k] : c[n - 1 - k]);
+  let k = 1;
+  while (k < n - 1 && dist(at(0), at(k)) < RAMP_HEAD_LEN) k++;
+  return bearingOf(at(0), at(k));
+}
+
 export function dist(a: LonLat, b: LonLat): number {
   const k = Math.cos(((a[1] + b[1]) / 2) * RAD);
   return Math.hypot((a[0] - b[0]) * k * 111320, (a[1] - b[1]) * 110950);
@@ -185,6 +203,10 @@ const SEG_FREE = -2;
 const SEG_RAMP = -3;
 /** ランプの端を高速道路の本線につなぐ距離の上限(m) */
 const RAMP_SNAP_EXP = 60;
+/** ランプの端を本線につなぐとき、ランプと本線の進む向きの差の上限(度)。反対車線や、上下線をつなぐ短い道に付けないため */
+const RAMP_SNAP_ANGLE = 60;
+/** ランプの端の向きを測る長さ(m) */
+const RAMP_HEAD_LEN = 30;
 /** ランプの端・高速道路の端を、下の道(データの道)につなぐ距離の上限(m) */
 const RAMP_SNAP_LOCAL = 150;
 /** 橋・高架・トンネルの上は経由地にしない(下の道や近くの道に付いてしまうため)。この長さ未満の区間は橋などとみなす */
@@ -367,25 +389,43 @@ export class RoadGraph {
       rampEdge(a, b, d);
       rampEdge(b, a, d);
     };
-    // ランプの端の点: そこで始まる・終わるランプの種類
+    // ランプの端の点: そこで始まる・終わるランプの種類と、端での進む向き(始まりは出ていく向き、終わりは入ってくる向き)
     const starts = new Map<number, Set<Ramp["k"]>>();
     const ends = new Map<number, Set<Ramp["k"]>>();
+    const heads = new Map<number, number>();
     const mark = (m: Map<number, Set<Ramp["k"]>>, i: number, k: Ramp["k"]) => (m.get(i) ?? m.set(i, new Set()).get(i)!).add(k);
     for (const r of x.ramps ?? []) {
       const ns = this.addLine(r.c, [], true, rampEdge, false);
       if (ns.length < 2) continue;
       mark(starts, ns[0], r.k);
       mark(ends, ns[ns.length - 1], r.k);
+      heads.set(ns[0], lineHead(r.c, true));
+      heads.set(ns[ns.length - 1], norm180(lineHead(r.c, false) + 180));
     }
-    // JCT のランプと路線に数えない本線は向きがわからないので両向き
-    const loose: number[] = [];
+    // JCT のランプと路線に数えない本線は向きがわからないので両向き(端から線の内へ向かう向きを覚える)
+    const loose: [number, number][] = [];
     for (const c of [...(x.jct ?? []), ...(x.uncounted ?? [])]) {
       const ns = this.addLine(c, [], true, both, false);
       if (ns.length < 2) continue;
-      loose.push(ns[0], ns[ns.length - 1]);
+      loose.push([ns[0], lineHead(c, true)], [ns[ns.length - 1], lineHead(c, false)]);
     }
     const isExpMain = (j: number) => this.segNode[j] && this.expNode[j];
-    const nearestExp = (i: number) => this.around(this.pos(i), RAMP_SNAP_EXP, (j) => j !== i && isExpMain(j))[0];
+    /** 本線の点 j から、向き head へ進めるか(本線の辺の向きと比べる。行き止まりの点は進めることにする) */
+    const goesAlong = (j: number, head: number) => {
+      let any = false;
+      for (const e of this.adj[j]) {
+        if (e.seg < 0 || !isExpMain(e.to)) continue;
+        any = true;
+        if (Math.abs(norm180(bearingOf(this.pos(j), this.pos(e.to)) - head)) <= RAMP_SNAP_ANGLE) return true;
+      }
+      return !any;
+    };
+    /**
+     * ランプの端 i を本線につなぐ点。head はそこでの進む向き(本線から出る・本線へ入るときの向き)。
+     * 向きが合わない本線(反対車線など)にはつながない。向きがわからない古い呼び方のため head は省ける
+     */
+    const nearestExp = (i: number, head = heads.get(i)) =>
+      this.around(this.pos(i), RAMP_SNAP_EXP, (j) => j !== i && isExpMain(j) && (head === undefined || goesAlong(j, head)))[0];
     /** 下の道から i へ(高速道路に乗る) */
     const enter = (i: number) => {
       const near = this.nearLocal(this.pos(i), RAMP_SNAP_LOCAL, 2);
@@ -423,10 +463,16 @@ export class RoadGraph {
         enter(i);
       }
     }
-    for (const i of loose) {
+    for (const [i, head] of loose) {
       if (this.segNode[i]) continue;
-      const e = nearestExp(i);
-      if (e) both(i, e[0], e[1]);
+      // 本線から線へ入る(本線を head の向きに進んでいる)か、線から本線へ出る(head の逆向きで本線に合わさる)か。
+      // 近いほうの本線の点にだけつなぐ(両方つなぐと、端で反対車線へ乗り移る U ターンができてしまう)
+      const into = nearestExp(i, head);
+      const out = nearestExp(i, norm180(head + 180));
+      const useInto = into && (!out || into[0] === out[0] || into[1] <= out[1]);
+      const useOut = out && (!into || into[0] === out[0] || out[1] < into[1]);
+      if (useInto) rampEdge(into[0], i, into[1]);
+      if (useOut) rampEdge(i, out[0], out[1]);
     }
     // 高速道路の本線の端(出入りできる場所のそば)は、下の道とつなぐ
     const und = new Map<number, Set<number>>();

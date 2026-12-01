@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RoadGraph, dist, planNavi, type NaviPlan } from "./navi";
-import { buildGuide, simplify, turnAngle, turnWord } from "./naviGuide";
+import { buildGuide, forkAngle, simplify, turnAngle, turnWord } from "./naviGuide";
 import type { LonLat, Segment } from "./types";
 
 const seg = (id: string, routes: string[], coords: LonLat[]): Segment => ({
@@ -31,6 +31,37 @@ describe("turnWord / turnAngle", () => {
     ];
     const acc = [0, dist(path[0], path[1]), dist(path[0], path[1]) + dist(path[1], path[2])];
     expect(turnAngle(path, acc, acc[1])).toBeCloseTo(-90, 0);
+  });
+});
+
+describe("forkAngle", () => {
+  const accOf = (path: LonLat[]) => path.reduce<number[]>((a, p, i) => (a.push(i ? a[i - 1] + dist(path[i - 1], p) : 0), a), []);
+  it("左へ分かれてから右へ大きく回り込む出口(ループ)は、左方向", () => {
+    // 北へ進み、左(西)へ分かれてから半径約40mで右回りに回り、本線の上を東へ越える
+    const rLat = 0.00036;
+    const rLon = 0.000457;
+    const path: LonLat[] = [
+      [140.0, 37.995],
+      [140.0, 38.0],
+      [139.99985, 38.0002],
+    ];
+    for (let t = 1; t <= 16; t++) {
+      const a = Math.PI - (t / 16) * Math.PI * 1.5; // 左の端から上を通って右へ
+      path.push([139.99985 + rLon + Math.cos(a) * rLon, 38.0002 + Math.sin(a) * rLat]);
+    }
+    const acc = accOf(path);
+    // 先の向きの変わり方では右に見えてしまう
+    expect(turnAngle(path, acc, acc[1], 100)).toBeGreaterThan(0);
+    expect(forkAngle(path, acc, acc[1])).toBeLessThan(0);
+  });
+  it("右へまっすぐ分かれる道は右方向", () => {
+    const path: LonLat[] = [
+      [140.0, 37.995],
+      [140.0, 38.0],
+      [140.0003, 38.001],
+      [140.0006, 38.002],
+    ];
+    expect(forkAngle(path, accOf(path), dist(path[0], path[1]))).toBeGreaterThan(3);
   });
 });
 
