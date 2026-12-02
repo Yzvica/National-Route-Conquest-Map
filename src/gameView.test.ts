@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { driveEvalView, sortLogs } from "./gameView";
+import { driveEvalView, roadStars, sortLogs } from "./gameView";
 
 describe("sortLogs", () => {
   it("日付の新しい順に並べ、日付のないログは保存した順に最後へ", () => {
@@ -40,5 +40,24 @@ describe("driveEvalView", () => {
     expect(html).toContain("酔いやすさ");
     expect(html).toContain("急ハンドル 0.34G");
     expect(html).toContain("停止 14 回");
+    expect(html).not.toContain("道の酔いやすさ");
+  });
+
+  it("版 4 の評価は道の酔いやすさを★で出す", () => {
+    const html = driveEvalView({
+      id: "20261129-062449",
+      ev: {
+        score: 27.6,
+        moving_s: 3000,
+        stops: 5,
+        items: [{ key: "sick", name: "酔いやすさ", value: 0.884, score: 0, weight: 0.3, good: 0.15, bad: 0.8 }],
+        events: [],
+        road: { sick: 0.588, sick_raw: 1.062, stars: 5, curv_deg_km: 616.8 },
+      },
+    });
+    expect(html).toContain("道の酔いやすさ");
+    expect(html).toContain("★★★★★");
+    expect(html).toContain("道の分 0.59 m/s²(差し引く前 1.06)・曲がり 617 度/km");
+    expect(roadStars(2)).toBe("★★☆☆☆");
   });
 });

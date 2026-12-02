@@ -67,7 +67,7 @@ describe("passedRoutes", () => {
 
 describe("ログタブの画面", () => {
   const logs = [
-    { id: "1-a.gpx.gz", name: "a.gpx", size: 1, date: "2026-11-08", m: 14200, score: 59 },
+    { id: "1-a.gpx.gz", name: "a.gpx", size: 1, date: "2026-11-08", m: 14200, score: 59, roadStars: 4 },
     { id: "2-b.csv.gz", name: "b.csv", size: 1, date: "2025-05-01", m: 3000 },
   ];
 
@@ -76,6 +76,7 @@ describe("ログタブの画面", () => {
     expect(html).toContain("a.gpx");
     expect(html).not.toContain("b.csv");
     expect(html).toContain("運転の平均 59 点");
+    expect(html).toContain("道★4");
   });
 
   it("選んだログの時間・速度・通った道路を出す", () => {

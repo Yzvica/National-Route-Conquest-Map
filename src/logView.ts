@@ -428,7 +428,8 @@ export function logListPanel(
           <span class="log-name">🚗 ${esc(l.name)}</span>
           <span class="muted">${l.m !== undefined ? `${km(l.m)} km` : ""}</span>
           ${weatherBadge(l.weather)}
-          ${l.score !== undefined ? `<span class="eval-badge ${grade(l.score)}">${Math.round(l.score)} 点</span>` : ""}</a></li>`,
+          ${l.score !== undefined ? `<span class="eval-badge ${grade(l.score)}">${Math.round(l.score)} 点</span>` : ""}
+          ${l.roadStars !== undefined ? `<span class="road-badge" title="道の酔いやすさ ${l.roadStars}/5(点数には入れていません)">道★${l.roadStars}</span>` : ""}</a></li>`,
   }));
   for (const t of trips) {
     rows.push({ day: tripDay(t), start: t.start ? Date.parse(t.start) : -1, html: tripRow(t, show.shown.has(`trip:${t.id}`)) });
