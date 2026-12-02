@@ -160,6 +160,10 @@ export function openNavi(c: NaviContext) {
   schedule();
 }
 
+/** ナビを閉じたあとに呼ぶもの(スマホで一覧の枠と地図の余白を戻す) */
+let onClose: (() => void) | null = null;
+export const setNaviCloseHook = (f: () => void) => (onClose = f);
+
 export function closeNavi() {
   if (!panel || !ctx) return;
   panel.hidden = true;
@@ -167,6 +171,7 @@ export function closeNavi() {
   for (const m of markers) m.remove();
   markers = [];
   drawPlan(null);
+  onClose?.();
 }
 
 function onMapClick(e: maplibregl.MapMouseEvent) {
@@ -579,7 +584,7 @@ function render() {
     .join("");
   panel.innerHTML =
     `<div class="navi-head"><h2>🧭 ナビ・コース</h2><button type="button" data-act="close" aria-label="閉じる">×</button></div>` +
-    `<details class="navi-help"${points.length >= 2 ? "" : " open"}><summary>使い方</summary><p class="muted">地図を押して、出発 → 通りたい道の上 → … → 到着 の順に点を置きます(点はドラッグで動かせます)。` +
+    `<details class="navi-help"${points.length >= 2 || window.matchMedia("(max-width: 720px)").matches ? "" : " open"}><summary>使い方</summary><p class="muted">地図を押して、出発 → 通りたい道の上 → … → 到着 の順に点を置きます(点はドラッグで動かせます)。` +
     `点の ↑↓ で順番を入れ替え、＋ を押してから地図を押すとその後ろに点を入れられます。` +
     `道を乗り換えるところでは、乗り換えた先の道の上に点を置くと確実です。選んだ道の選び方で道筋を作り、Google マップのナビ用リンクにします。` +
     `都道府県道は国道より少し遠回りとみなして国道を優先します。「一般道」まで使うと、データの道の切れ目や道から離れた点を、Google マップに任せる区間(点線)でつなぎます。` +

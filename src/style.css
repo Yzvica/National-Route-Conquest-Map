@@ -166,25 +166,44 @@ button.link { padding: 1px 8px; font-size: 12px; }
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.3); transition: opacity 0.25s, transform 0.25s; max-width: calc(100% - 32px);
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; cursor: pointer; }
+#sheet-handle { display: none; }
 @media (max-width: 720px) {
-  /* スマホでは地図に重ねず、地図の上に置く(column-reverse なので最後の要素が一番上) */
-  #detail {
-    position: static; width: 100%; max-width: none; max-height: 30%; flex: none;
-    border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; padding: 8px 12px;
+  /* スマホ: 地図は画面いっぱい。一覧(#panel)と詳細(#detail)は下から引き出す同じ枠に重ね、詳細を開いている間は詳細が上に来る。
+     枠の高さ --sheet-h(つまみ込み)は src/sheet.ts が「低い/半分/高い」の3段で決める */
+  #app { display: block; }
+  #map { position: absolute; top: 0; left: 0; right: 0; bottom: var(--map-bottom, 45dvh); }
+  #panel, #detail {
+    position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 7;
+    width: auto; max-width: none; height: calc(var(--sheet-h, 50dvh) - 36px); max-height: none;
+    overflow-y: auto; overscroll-behavior: contain;
+    border: 0; border-radius: 0; box-shadow: none; background: var(--bg);
+    transition: height 0.2s ease;
   }
-  #detail { max-height: 35%; }
+  #detail { z-index: 8; padding: 0 12px calc(8px + env(safe-area-inset-bottom)); }
+  #sheet-handle {
+    position: fixed; left: 0; right: 0; bottom: calc(var(--sheet-h, 50dvh) - 36px); z-index: 9; height: 36px;
+    display: flex; align-items: center; justify-content: flex-end; padding: 0 8px;
+    background: var(--bg); border-radius: 14px 14px 0 0; box-shadow: 0 -3px 12px rgb(0 0 0 / 0.18);
+    touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+    transition: bottom 0.2s ease;
+  }
+  #sheet-handle .grip { position: absolute; left: 50%; top: 8px; width: 44px; height: 5px; margin-left: -22px; border-radius: 3px; background: var(--line); }
+  #sheet-toggle { padding: 4px 10px; min-height: 30px; font-size: 13px; border-radius: 999px; background: var(--bg); color: var(--fg); }
+  body.sheet-dragging #panel, body.sheet-dragging #detail, body.sheet-dragging #sheet-handle { transition: none; }
+  /* 地図の右下・左下のボタンが角の丸いつまみに隠れないよう、少し上げる */
+  #map .maplibregl-ctrl-bottom-right, #map .maplibregl-ctrl-bottom-left { bottom: 14px; }
+  /* ナビ・リプレイの間は、一覧の枠をしまう(それぞれが下に自分の枠を出す) */
+  body.replaying #sheet-handle, body:has(#navi:not([hidden])) #sheet-handle,
+  body:has(#navi:not([hidden])) #panel, body:has(#navi:not([hidden])) #detail { display: none !important; }
+  body.replaying #map { bottom: calc(50% - 14px); }
+  body:has(#navi:not([hidden])) #map { bottom: 0; }
+  body:has(#navi:not([hidden])) #map .maplibregl-ctrl-bottom-right, body:has(#navi:not([hidden])) #map .maplibregl-ctrl-bottom-left { bottom: 0; }
+  #map-restore { display: none !important; }
   #detail .big { font-size: 22px; }
   #detail .row { margin: 3px 0; font-size: 13px; }
   #detail p { margin: 4px 0; }
   #detail-fold { display: inline-block; }
-  /* 地図だけ表示: 地図の何もないところを押すと、下の一覧を隠して上の詳細を1行にたたむ */
-  body.map-only #panel { display: none; }
-  body.map-only #detail > :not(.detail-head, .big, .bar) { display: none; }
-  body.map-only #detail .big { font-size: 18px; }
-  body.map-only #map-restore { display: block; }
-  #app { flex-direction: column-reverse; }
   .chart .tick { font-size: 18px; }
-  #panel { width: 100%; height: 45%; border-right: 0; border-top: 1px solid var(--line); }
 }
 /* ダークモードでは文字色が明るくなるので、ポップアップの背景もテーマに合わせる */
 #map .maplibregl-popup-content { background: var(--bg); color: var(--fg); font-size: 14px; line-height: 1.5; padding: 10px 28px 10px 12px; border: 1px solid var(--line); box-shadow: 0 2px 10px rgb(0 0 0 / 0.25); }
@@ -250,6 +269,7 @@ button.link { padding: 1px 8px; font-size: 12px; }
 .eval-badge.poor, .drive-score.poor { color: #c62828; }
 .drive-eval { flex-basis: 100%; margin: 4px 0 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; font-weight: 400; }
 .drive-eval h4 { margin: 10px 0 4px; font-size: 14px; }
+.drive-eval .eval-basis { grid-column: 1 / -1; margin-top: -2px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .drive-score { font-size: 28px; font-weight: 700; }
 .drive-eval .bar.good > span { background: #43a047; }
 .drive-eval .bar.fair > span { background: #fb8c00; }
@@ -336,17 +356,45 @@ button.link { padding: 0; border: 0; background: none; color: var(--accent); fon
   .button, button { padding: 10px 14px; }
   button.link { padding: 6px 10px; font-size: 13px; }
   #detail-close, #detail-fold, #log-share { padding: 6px 12px; }
-  /* ログの詳細は中身が多いので、選んでいる間は詳細を広く、一覧を狭くする。
-     読み込みの途中で高さが変わると地図の映す範囲がずれるので、高さは決めておく */
-  #detail.log-detail { width: 100%; height: 38%; max-height: none; padding: 0 12px 8px; }
-  #detail.log-detail .detail-head { margin: 0 -12px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
-  #detail.log-detail .nav { padding: 6px 16px; }
+  /* 詳細の見出し(‹ › ・名前・📷・▴・×)は、枠を低くしても下へ読み進めても見えるよう上に留める */
+  #detail .detail-head {
+    position: sticky; top: 0; z-index: 2; margin: 0 -12px; padding: 4px 12px 6px; background: var(--bg); border-bottom: 1px solid var(--line);
+  }
+  #detail.log-detail { width: auto; padding-top: 0; }
+  #detail.log-detail .detail-head { margin: 0 -12px; padding: 4px 12px 6px; }
+  #detail.log-detail .nav { padding: 6px 16px; min-height: 44px; }
   #detail.log-detail h2.log-title { font-size: 15px; margin: 6px 0; }
-  body:has(#detail.log-detail:not([hidden])) #panel { height: 27%; }
-  /* 地図だけ表示: ‹ › で地図を見ながらログを移れるよう、ボタンとログの名前だけ残す */
-  body.map-only #detail.log-detail { height: auto; }
-  body.map-only #detail.log-detail > :not(.detail-head, .log-title) { display: none; }
-  body.map-only #detail.log-detail .log-title { display: block; font-size: 13px; margin: 4px 0 0; }
+  #detail-close, #detail-fold, #log-share { min-width: 44px; min-height: 44px; }
+  /* タブ(国道/高速道路/都道府県道/ログ)は一覧を下へ読み進めても上に留める */
+  #panel { padding-top: 0; }
+  #panel > .tabs { position: sticky; top: 0; z-index: 3; margin: 0 -12px 8px; padding: 0 12px; background: var(--bg); }
+  .tabs button { min-height: 44px; }
+  /* レベルの枠は1行に縮め、実績・おすすめ・振り返り・都道府県は横に並べる(はみ出す分は横にずらして見る) */
+  .level { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 0 8px; margin: 0; border: 0; border-radius: 0; }
+  .level .level-head { margin: 0; flex-wrap: nowrap; white-space: nowrap; }
+  .level .level-num { font-size: 18px; }
+  .level > .bar { flex: 1; min-width: 60px; grid-column: auto; }
+  .level > p { display: none; }
+  .level .game-buttons { flex-basis: 100%; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .level .game-buttons button { flex: none; min-height: 40px; padding: 6px 12px; font-size: 13px; white-space: nowrap; }
+  /* 読み込みとナビは1行に並べる */
+  #panel > .actions:first-of-type > .button { flex: none; }
+  #navi-open { flex: 1; min-width: 0; width: auto; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #panel > .actions:first-of-type > #status { flex-basis: 100%; }
+  #panel > .actions:first-of-type { flex-wrap: wrap; }
+  #panel > .actions:first-of-type > .button, #navi-open { min-height: 44px; }
+  /* 押す所は指で押せる大きさ(44px 前後)に */
+  #map .maplibregl-ctrl-group button, .travel-ctrl .travel-toggle { width: 44px; height: 44px; }
+  #map .maplibregl-ctrl-group button .maplibregl-ctrl-icon { background-size: 30px; }
+  .basemap-ctrl select { height: 44px; padding: 0 8px; }
+  .kind-tabs button { min-height: 40px; padding: 6px 14px; }
+  .log-list li > input.show { width: 26px; height: 26px; margin: 0 10px 0 4px; }
+  button.link { min-height: 40px; }
+  #detail .overlaps li { min-height: 44px; }
+  #detail .overlaps a { padding: 10px 0; }
+  .passed li { min-height: 36px; align-items: center; }
+  .period-list .exclude { width: 44px; }
+  .timeline.events a { display: inline-block; padding: 8px 0; }
   .facts { font-size: 13px; }
   #game { width: 100%; max-width: 100%; max-height: calc(100% - 24px); margin: auto 0 0; border-radius: 14px 14px 0 0; }
   #game-body { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
@@ -413,12 +461,15 @@ body:has(#detail:not([hidden])) #replay { right: 324px; }
 .rp-marker { width: 32px; height: 32px; pointer-events: none; }
 @media (max-width: 720px) {
   #replay {
-    position: static; flex: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; box-shadow: none;
-    height: 50%;
+    /* 地図は画面いっぱいなので、リプレイの枠は下半分に重ねる(地図の中心は枠の上の真ん中にずらす) */
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 8; border: 0; border-top: 1px solid var(--line); border-radius: 14px 14px 0 0;
+    box-shadow: 0 -3px 12px rgb(0 0 0 / 0.18); height: 50%;
     /* 一番下の出来事チップがホームバー(上へのスワイプでホームに戻る所)に重ならないよう、下に余白を取る */
     padding: 6px 10px calc(10px + env(safe-area-inset-bottom));
   }
   body.replaying #panel, body.replaying #detail, body.replaying #map-restore { display: none !important; }
+  /* PC 用の「詳細の枠を避けて右を空ける」を打ち消す */
+  body:has(#detail:not([hidden])) #replay { right: 0; }
   /* 指で押しやすい大きさ(高さ 40px 前後) */
   .rp-head { gap: 8px; }
   .rp-head button, .rp-head select { min-height: 40px; padding: 6px 12px; }
