@@ -1181,6 +1181,31 @@ function updateMeta(id, trip) {
 
 /** 画面に出す判定の様子。rev は判定で記録が変わるたびに増やす(ブラウザが読み直すため) */
 const judge = { rev: 0, running: null, last: null, rejudgeQueued: false };
+
+/**
+ * 判定のしかたの版。src/matcher.ts の判定を直して、前に判定したログの結果が変わるときに上げる。
+ * サーバーは起動時に、記録した版(data/judge_rev.json)より新しければ、保存したログをすべて判定し直す。
+ * 2: 交差点や橋で切れた 20m 足らずの区間を、両端が走った区間につながっていれば走ったことにする
+ */
+export const JUDGE_REV = 2;
+const JUDGE_REV_FILE = join(dirname(RECORD), "judge_rev.json");
+
+function savedJudgeRev() {
+  try {
+    return JSON.parse(readFileSync(JUDGE_REV_FILE, "utf8")).rev ?? 1;
+  } catch {
+    return 1;
+  }
+}
+
+/** 判定の版が上がっていれば、保存したログをすべて判定し直す。始めたら true */
+export function rejudgeIfOutdated() {
+  if (savedJudgeRev() >= JUDGE_REV || listLogs().length === 0) return false;
+  if (!startRejudge()) return false;
+  // 判定し直しのあとに、版を書く(失敗したログがあっても、足せた分は足しているので、毎回やり直さない)
+  void enqueue(() => writeFileSync(JUDGE_REV_FILE, JSON.stringify({ rev: JUDGE_REV, at: new Date().toISOString() }) + "\n"));
+  return true;
+}
 let queue = Promise.resolve();
 
 function enqueue(fn) {
@@ -1799,6 +1824,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
       console.log("走行ログはこのサーバーで判定します");
       // 止まっている間に残っていた、まだ判定していないログ
       void enqueue(judgePending);
+      if (rejudgeIfOutdated()) console.log(`判定のしかたが新しくなったので(版 ${JUDGE_REV})、保存したログをすべて判定し直します`);
       if (hasRails()) {
         const trains = trainsToFill();
         if (trains.length) console.log(`線路に沿って補っていない電車の記録 ${trains.length} 本を補います`);
