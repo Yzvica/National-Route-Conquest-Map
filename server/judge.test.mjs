@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,7 +14,7 @@ process.env.JUDGE_IDLE_MS = "10";
 process.env.JUDGE_MAX_MB = "64";
 process.env.RAW_LOG_DIR = mkdtempSync(join(tmpdir(), "kokudo-judge-raw-"));
 writeFileSync(join(process.env.JUDGE_DATA_DIR, "routes.json"), "{}");
-const { createApp, judgeIdle, shouldFill, trainsToFill } = await import("./server.mjs");
+const { createApp, judgeIdle, shouldFill, trainsToFill, rejudgeIfOutdated, JUDGE_REV } = await import("./server.mjs");
 
 describe("サーバーでの判定", () => {
   let server;
@@ -75,6 +75,18 @@ describe("サーバーでの判定", () => {
     expect(st.last).toMatchObject({ kind: "rejudge", done: 3, total: 3, replaced: false });
     expect(st.last.failed).toEqual(["bad.csv: 読めないログ"]);
     expect((await get("/record")).coverage.manual).toBe(1);
+  });
+
+  it("判定のしかたの版が上がっていれば、起動時に一度だけ判定し直し、版を記録する", async () => {
+    await judgeIdle();
+    const before = (await get("/judge")).rev;
+    expect(rejudgeIfOutdated()).toBe(true);
+    await judgeIdle();
+    expect((await get("/judge")).last).toMatchObject({ kind: "rejudge" });
+    expect((await get("/judge")).rev).toBe(before + 1);
+    expect(JSON.parse(readFileSync(join(recordDir, "judge_rev.json"), "utf8")).rev).toBe(JUDGE_REV);
+    // 2回目は判定し直さない
+    expect(rejudgeIfOutdated()).toBe(false);
   });
 
   it("worker を止めたあとでも、また判定できる", async () => {

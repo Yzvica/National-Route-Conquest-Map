@@ -130,3 +130,39 @@ describe("computeStats", () => {
     expect(s.byRoute.get("2")!.overall.total).toBe(0);
   });
 });
+
+/** 東西の道 A(約180m)・交差点で切れた短い区間 S(約13m)・B(約180m) が一直線に並び、S の西の端から北へ道 N が出ているデータ */
+function shortPiece(): RouteData {
+  const seg = (id: string, a: [number, number], b: [number, number], len: number) => ({ id, routes: ["1"], cats: ["main" as const], len, coords: [a, b] });
+  return {
+    version: 1,
+    generatedAt: "",
+    routes: {},
+    segments: [
+      seg("A", [139.0, 35.0], [139.002, 35.0], 182),
+      seg("S", [139.002, 35.0], [139.00215, 35.0], 14),
+      seg("B", [139.00215, 35.0], [139.00415, 35.0], 182),
+      seg("N", [139.002, 35.0], [139.002, 35.002], 222),
+    ],
+    tunnels: [],
+  };
+}
+
+describe("matchTrack(短い区間)", () => {
+  it("交差点で切れた短い区間も、前後を続けて走っていれば走ったことにする", () => {
+    const c = matchTrack(shortPiece(), drive([139.0, 35.0], [139.00415, 35.0], 40, 0, 1));
+    expect(c.get("A")).toBe(1);
+    expect(c.get("S")).toBe(1);
+    expect(c.get("B")).toBe(1);
+  });
+
+  it("短い区間の手前で曲がったときは、その先の短い区間を走ったことにしない", () => {
+    const go = drive([139.0, 35.0], [139.002, 35.0], 20, 0, 1);
+    const turn = drive([139.002, 35.0], [139.002, 35.002], 20, 21_000, 1);
+    const c = matchTrack(shortPiece(), [...go, ...turn]);
+    expect(c.get("A")).toBe(1);
+    expect(c.get("N")).toBe(1);
+    expect(c.has("S")).toBe(false);
+    expect(c.has("B")).toBe(false);
+  });
+});

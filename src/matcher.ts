@@ -37,6 +37,8 @@ export const DEFAULT_OPTIONS: MatchOptions = {
 const SAMPLE_STEP = 20;
 const DENSIFY_STEP = 10;
 const MIN_HIT_METERS = 50;
+/** 区間の端どうしがこれ以内なら、つながっているとみなす(m) */
+const JOINT_RADIUS = 3;
 const COARSE = 500;
 /** 進んでいた向きを、前後この距離(m)の点から求める */
 const HEADING_SPAN = 20;
@@ -243,10 +245,13 @@ export function matchTrack(
 
   // 近くを、道路と同じ向き(上り下りは問わない)に進んでいたログの点があれば通ったとみなす。
   // 止まっていて向きが分からない点は使わない(前後に動いていた点があるので、それで判定できる)
+  const shorts: RouteData["segments"] = [];
+  const full: RouteData["segments"] = [];
   const along = (dir: number) => (h: number) => !Number.isNaN(h) && (Number.isNaN(dir) || angleDiff(h, dir) <= maxAngle);
   for (const seg of data.segments) {
     if (seg.tunnel && tunnelOk.get(seg.tunnel)) {
       result.set(seg.id, 1);
+      full.push(seg);
       continue;
     }
     if (seg.len + opt.tolerance <= COARSE && !coarse.hasNear(seg.coords[0], COARSE)) continue;
@@ -259,9 +264,47 @@ export function matchTrack(
       if ((shared && role === 0 ? other : dense).some(s.p, opt.tolerance, ok)) hit++;
     }
     // 交差点で隣の区間の端に触れただけ、のようなものは数えない
-    if (hit * SAMPLE_STEP < MIN_HIT_METERS) continue;
+    if (hit * SAMPLE_STEP < MIN_HIT_METERS) {
+      // ただし MIN_HIT_METERS より短い区間(交差点や橋で切れた 20m 足らずの区間)は、全体を通っていても数えられないので、
+      // あとで「両端とも、通った区間につながっているか」で決める
+      if (hit > 0 && hit === samples.length) shorts.push(seg);
+      continue;
+    }
     const ratio = hit / samples.length;
     result.set(seg.id, ratio >= opt.fullThreshold ? 1 : ratio);
+    if (ratio >= opt.fullThreshold) full.push(seg);
   }
+  for (const id of shortsPassed(shorts, full)) result.set(id, 1);
   return result;
+}
+
+/**
+ * 短すぎて普通には数えられない区間のうち、両端とも、通った区間(または同じく残った短い区間)につながっているものを返す。
+ * 片方の端が通っていない区間につながっている短い区間(交差点の先へ続く道の入り口など)は外し、
+ * 外したことでつながりが切れた短い区間も外す、をくり返す
+ */
+export function shortsPassed(shorts: RouteData["segments"], full: RouteData["segments"]): string[] {
+  if (shorts.length === 0) return [];
+  const ends = new PointGrid<number>(50);
+  const all = [...full, ...shorts];
+  all.forEach((s, i) => {
+    ends.add(s.coords[0], i);
+    ends.add(s.coords[s.coords.length - 1], i);
+  });
+  const alive = new Set(all.map((_, i) => i));
+  const linked = (i: number, p: LonLat) => ends.some(p, JOINT_RADIUS, (j) => j !== i && alive.has(j));
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let i = full.length; i < all.length; i++) {
+      if (!alive.has(i)) continue;
+      const c = all[i].coords;
+      if (!linked(i, c[0]) || !linked(i, c[c.length - 1])) {
+        alive.delete(i);
+        changed = true;
+      }
+    }
+  }
+  const out: string[] = [];
+  for (let i = full.length; i < all.length; i++) if (alive.has(i)) out.push(all[i].id);
+  return out;
 }
