@@ -135,6 +135,8 @@ export interface SavedLog {
   start?: number;
   /** 運転評価の総合点(評価があるログだけ) */
   score?: number;
+  /** 道の酔いやすさ ★1〜5(評価の版 4 から。点数には入れない) */
+  roadStars?: number;
   /** 走ったときの天気のまとめ(MiniPC が取ったものだけ) */
   weather?: { icon: string; label: string; tMin: number | null; tMax: number | null };
 }
@@ -207,9 +209,22 @@ export interface DriveEvent {
   kmh: number;
 }
 
+/** 道の酔いやすさ(山道の補正、評価の版 4 から)。走った道をていねいな速度で走り直した場合の揺れ。総合点には入れない */
+export interface DriveRoad {
+  /** 道の分(m/s²)。酔いやすさの項目は √(実測² − これ²) で採点している */
+  sick: number;
+  /** 差し引く前の実測(m/s²) */
+  sick_raw: number;
+  /** ★1〜5 */
+  stars: number;
+  /** 1 km あたりの曲がり(度/km) */
+  curv_deg_km: number;
+}
+
 export interface DriveEval {
   score: number;
   items: DriveEvalItem[];
+  road?: DriveRoad;
   moving_s: number;
   stops: number;
   events: DriveEvent[];

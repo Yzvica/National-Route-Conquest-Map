@@ -226,6 +226,12 @@ const clock = (unix: number) => {
 /** 点数の色分け(80点以上・50点以上・それ未満) */
 const grade = (score: number) => (score >= 80 ? "good" : score >= 50 ? "fair" : "poor");
 
+/** 道の酔いやすさの ★(★★★☆☆ の形) */
+export const roadStars = (n: number) => {
+  const k = Math.max(0, Math.min(5, Math.round(n)));
+  return "★".repeat(k) + "☆".repeat(5 - k);
+};
+
 /** 運転評価(酔いにくい運転ができているか)の中身。出来事を押すと、その場所を地図に出す */
 export function driveEvalView(open: OpenEval): string {
   const ev = open.ev;
@@ -254,6 +260,13 @@ export function driveEvalView(open: OpenEval): string {
     <p><span class="drive-score ${grade(ev.score)}">${Math.round(ev.score)}</span> 点
       <span class="muted">(走行 ${Math.round(ev.moving_s / 60)} 分・停止 ${ev.stops} 回)</span></p>
     ${items}
+    ${
+      ev.road
+        ? `<div class="road-eval" title="走った道を、カーブの横G 0.15G 以下でていねいに走った場合の揺れ。点数には入れていません">
+        <span>道の酔いやすさ</span> <span class="road-stars">${roadStars(ev.road.stars)}</span>
+        <span class="eval-basis">道の分 ${num(ev.road.sick, 2)} m/s²(差し引く前 ${num(ev.road.sick_raw, 2)})・曲がり ${num(ev.road.curv_deg_km, 0)} 度/km。酔いやすさはこの道の分を差し引いて採点し、★は点数に入れていません</span></div>`
+        : ""
+    }
     <h4>出来事 <span class="muted">${ev.events.length ? [...counts].map(([k, n]) => `${esc(k)} ${n}`).join(" / ") : "0 件"}</span></h4>
     ${events}
     <p class="muted">酔いにくい運転ができているかの評価です。項目の下の小さな文字は、元の値と基準(100点・0点になる値)と重みです。出来事を押すと、その場所を地図に出します。</p>

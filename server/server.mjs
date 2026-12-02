@@ -380,7 +380,9 @@ function listLogs() {
   if (!existsSync(LOGS)) return [];
   const meta = loadMeta();
   return logFiles().map((id) => {
-    const score = loadEval(id)?.score;
+    const ev = loadEval(id);
+    const score = ev?.score;
+    const roadStars = ev?.road?.stars;
     const wx = loadWeather(id)?.summary;
     return {
       id,
@@ -388,6 +390,7 @@ function listLogs() {
       size: statSync(join(LOGS, id)).size,
       ...(isMeta(meta[id]) ? { date: meta[id].date, m: meta[id].m, ...(isStart(meta[id].start) ? { start: meta[id].start } : {}) } : {}),
       ...(typeof score === "number" ? { score } : {}),
+      ...(typeof roadStars === "number" ? { roadStars } : {}),
       ...(wx ? { weather: { icon: wx.icon, label: wx.label, tMin: wx.tMin, tMax: wx.tMax } } : {}),
     };
   });
