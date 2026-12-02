@@ -28,6 +28,7 @@ import {
   showDriveEvents,
   flyToEvent,
   type PrefShapes,
+  JAPAN_BOUNDS,
 } from "./map";
 import { judgeLog, logDate, matchAll, parseTrackText, type JudgeData } from "./judge";
 import { REGIONS, prefName } from "./prefs";
@@ -36,8 +37,9 @@ import { isSplitIndex, openSplit } from "./splitData";
 import { trackLength, trackStart, type Trip } from "./trips";
 import { distance } from "./geo";
 import { fetchReplay, gbowlReplay, gpsReplay, type ReplayData } from "./replay";
-import { closeReplay, openReplay, replayOpen } from "./replayView";
-import { naviOpen, openNavi } from "./naviView";
+import { closeReplay, openReplay, replayOpen, setReplayCloseHook } from "./replayView";
+import { naviOpen, openNavi, setNaviCloseHook } from "./naviView";
+import { initSheet, refreshSheet, setSheet, sheetState } from "./sheet";
 import { fetchVideos, setVideoUrl, videoAt, videosInRange, watchUrl, type Video } from "./videos";
 import { addTravelLayer, changeSessionMode, loadTravelTrips, loadTripDetail, PANEL_MODES, refreshTravelPanel, setTravelHooks, showOnlyTrips, travelModes, tripBounds, type ShowMode, type TravelTrip } from "./travel";
 import { addJourney, deleteJourney, fetchJourneys, includedItems, itemKey, journeyOf, setJourneyExclude, loadPeriod, makePeriod, periodItems, savePeriod, type Journey, type Period, type PeriodItem } from "./period";
@@ -1059,17 +1061,15 @@ document.addEventListener("visibilitychange", async () => {
   await importPending();
 });
 
-// スマホ: 地図の何もないところを押すと、一覧と詳細をたたんで地図を広く見せる(もう一度押すと戻す)
+// スマホ: 一覧と詳細は下から引き出す枠に入れ、地図は画面いっぱいに出す(src/sheet.ts)。
+// 地図の何もないところを押すと、枠を低くして地図を広く見せる(もう一度押すと半分に戻す)
 const mobile = window.matchMedia("(max-width: 720px)");
-const mapOnly = () => document.body.classList.contains("map-only");
+initSheet({ map, mobile });
+// はじめの範囲(日本全体)は枠の分の高さを引く前の地図で合わせてあるので、合わせ直す
+if (mobile.matches) map.fitBounds(JAPAN_BOUNDS, { padding: 20, duration: 0 });
+const mapOnly = () => mobile.matches && sheetState() === "peek";
 function setMapOnly(on: boolean) {
-  document.body.classList.toggle("map-only", on);
-  const fold = document.getElementById("detail-fold");
-  if (fold) {
-    fold.textContent = on ? "▾" : "▴";
-    fold.setAttribute("aria-label", on ? "詳細を開く" : "地図を広く表示");
-  }
-  map.resize();
+  if (mobile.matches) setSheet(on ? "peek" : "half");
 }
 map.on("click", (e) => {
   if (!mobile.matches || replayOpen() || naviOpen()) return;
@@ -1081,9 +1081,9 @@ $("map-restore").addEventListener("click", (e) => {
   e.stopPropagation();
   setMapOnly(false);
 });
-mobile.addEventListener("change", () => {
-  if (!mobile.matches && mapOnly()) setMapOnly(false);
-});
+// ナビ・リプレイを閉じたら、地図の高さを枠に合わせ直す
+setNaviCloseHook(() => refreshSheet());
+setReplayCloseHook(() => refreshSheet());
 // スマホでは地図が狭いので、出典の文字は最初からたたんでおく(右下の i で開ける。地図を動かしてもたたまれる)
 map.once("idle", () => {
   if (mobile.matches) document.querySelector(".maplibregl-ctrl-attrib.maplibregl-compact-show")?.classList.remove("maplibregl-compact-show");
@@ -1091,7 +1091,7 @@ map.once("idle", () => {
 
 // ナビ・コース: 地図で点を選ぶと、国道(・都道府県道・一般道)を通る Google マップのナビ用リンクを作る
 $("navi-open").addEventListener("click", () => {
-  if (mobile.matches) setMapOnly(true);
+  // スマホではナビの枠が下に出るので、一覧の枠は隠して地図を画面いっぱいにする(CSS)
   openNavi({ map, kokudo: () => datasets.kokudo, expressway: () => datasets.expressway, prefIndex: () => prefIndex, loadPref: loadPrefFile, prefName, toast, coverage: () => record.coverage });
 });
 

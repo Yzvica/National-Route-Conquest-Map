@@ -148,8 +148,15 @@ export function closeReplay() {
   box.hidden = true;
   box.innerHTML = "";
   document.body.classList.remove("replaying");
-  requestAnimationFrame(() => s.opts.map.resize());
+  requestAnimationFrame(() => {
+    s.opts.map.resize();
+    onClose?.();
+  });
 }
+
+/** リプレイを閉じたあとに呼ぶもの(スマホで一覧の枠と地図の余白を戻す) */
+let onClose: (() => void) | null = null;
+export const setReplayCloseHook = (f: () => void) => (onClose = f);
 
 function bind(s: State) {
   const { map, data: d } = s.opts;

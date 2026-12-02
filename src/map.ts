@@ -71,12 +71,14 @@ export function createMap(container: HTMLElement): maplibregl.Map {
   }
   return new maplibregl.Map({
     container,
-    // 北海道から沖縄まで入るように
-    bounds: [[123, 24], [146, 45.6]],
+    bounds: JAPAN_BOUNDS,
     fitBoundsOptions: { padding: 20 },
     style: { version: 8, sources, layers },
   });
 }
+
+/** 北海道から沖縄まで入る範囲(はじめに映す範囲) */
+export const JAPAN_BOUNDS: [[number, number], [number, number]] = [[123, 24], [146, 45.6]];
 
 /** 選べる背景(Google マップはサーバーにキーがあるときだけ) */
 let googleEnabled = false;

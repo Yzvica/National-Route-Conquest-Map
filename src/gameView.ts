@@ -235,7 +235,8 @@ export function driveEvalView(open: OpenEval): string {
     .map(
       (it) => `<div class="row" title="${esc(`${it.value} (100点: ${it.good} / 0点: ${it.bad})・重み ${Math.round(it.weight * 100)}%`)}">
         <span>${esc(it.name)}</span><span>${Math.round(it.score)} 点</span>
-        <div class="bar ${grade(it.score)}"><span style="width:${Math.max(0, Math.min(100, it.score))}%"></span></div></div>`,
+        <div class="bar ${grade(it.score)}"><span style="width:${Math.max(0, Math.min(100, it.score))}%"></span></div>
+        <span class="eval-basis">${esc(`${it.value}(100点: ${it.good} / 0点: ${it.bad})・重み ${Math.round(it.weight * 100)}%`)}</span></div>`,
     )
     .join("");
   const counts = new Map<string, number>();
@@ -255,7 +256,7 @@ export function driveEvalView(open: OpenEval): string {
     ${items}
     <h4>出来事 <span class="muted">${ev.events.length ? [...counts].map(([k, n]) => `${esc(k)} ${n}`).join(" / ") : "0 件"}</span></h4>
     ${events}
-    <p class="muted">酔いにくい運転ができているかの評価です。項目にカーソルを合わせると、元の値と基準が出ます。出来事を押すと、その場所を地図に出します。</p>
+    <p class="muted">酔いにくい運転ができているかの評価です。項目の下の小さな文字は、元の値と基準(100点・0点になる値)と重みです。出来事を押すと、その場所を地図に出します。</p>
   </div>`;
 }
 
