@@ -138,11 +138,33 @@ function cleanClips(v) {
     .slice(0, 200);
 }
 
+/** <名前>_partN → [<名前>, N]。Part でなければ undefined */
+const partOf = (id) => {
+  const m = /^(.+)_part(\d+)$/.exec(id);
+  return m ? [m[1], Number(m[2])] : undefined;
+};
+
+/**
+ * Part 分けで作り直した後に残った古い分けない版(<名前>)を除く。
+ * 後から送った <名前>_partN があれば <名前> は古い並びなので出さない(送った時刻 at が無い昔のものは、
+ * Part の方が新しいとみなす)。ただし YouTube の URL を貼ってあるものは残す
+ */
+function dropStaleUnsplit(list) {
+  const splitAt = new Map();
+  for (const v of list) {
+    const p = partOf(v.id);
+    if (p) splitAt.set(p[0], Math.max(splitAt.get(p[0]) ?? 0, v.at ?? 0));
+  }
+  return list.filter((v) => v.youtube || !splitAt.has(v.id) || (v.at && v.at >= splitAt.get(v.id)));
+}
+
 export function loadVideos() {
   try {
     const list = JSON.parse(readFileSync(VIDEOS(), "utf8"));
     if (!Array.isArray(list)) return [];
-    return list.filter((v) => v && VIDEO_ID_RE.test(v.id)).map((v) => ({ ...v, clips: cleanClips(v.clips) })).filter((v) => v.clips.length);
+    return dropStaleUnsplit(
+      list.filter((v) => v && VIDEO_ID_RE.test(v.id)).map((v) => ({ ...v, clips: cleanClips(v.clips) })).filter((v) => v.clips.length),
+    );
   } catch {
     return [];
   }
@@ -176,20 +198,32 @@ export function youtubeId(text) {
 }
 
 /**
- * 動画を足す・作り直す({ id, clips, total?, url? })。同じ id があれば録画の並びを置き換え、
- * 貼ってある YouTube の URL は残す。おかしな値なら null
+ * 動画を足す・作り直す({ id, clips, total?, url?, parts? })。同じ id があれば録画の並びを置き換え、
+ * 貼ってある YouTube の URL は残す。おかしな値なら null。
+ * 作り直しで分け方が変わったときに古いものが残らないよう、URL を貼っていない次のものは消す:
+ * 分けない版(<名前>)を送ったらその Part(<名前>_partN)全部、Part を送ったら分けない版、
+ * parts(Part の数)も送ったらそれより後ろの Part
  */
 export function upsertVideo(body) {
   const id = typeof body?.id === "string" ? body.id.trim() : "";
   const clips = cleanClips(body?.clips);
   if (!VIDEO_ID_RE.test(id) || !clips.length) return null;
-  const list = loadVideos();
+  const part = partOf(id);
+  const parts = Number(body.parts);
+  const stale = (x) => {
+    if (x.youtube || x.id === id) return false;
+    const p = partOf(x.id);
+    if (!part) return p?.[0] === id;
+    return x.id === part[0] || (p?.[0] === part[0] && Number.isInteger(parts) && parts > 0 && p[1] > parts);
+  };
+  const list = loadVideos().filter((x) => !stale(x));
   let v = list.find((x) => x.id === id);
   if (!v) {
     v = { id, clips };
     list.push(v);
   }
   v.clips = clips;
+  v.at = Date.now();
   const total = Number(body.total);
   if (total > 0 && total < 86400 * 2) v.total = total;
   const yt = body.url ? youtubeId(body.url) : undefined;
