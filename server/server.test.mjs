@@ -404,7 +404,7 @@ describe("車載動画(/api/videos)", () => {
         { start: 5, dur: 1, offset: 0 }, // おかしな値は捨てる
       ];
       let list = await (await post({ id: "2026-11-13_23-47-08", clips, total: 897 })).json();
-      expect(list).toEqual([{ id: "2026-11-13_23-47-08", total: 897, clips: [clips[1], clips[0]] }]);
+      expect(list).toEqual([{ id: "2026-11-13_23-47-08", total: 897, at: expect.any(Number), clips: [clips[1], clips[0]] }]);
       const patch = (url) => fetch(`${base}/2026-11-13_23-47-08`, { method: "PATCH", body: JSON.stringify({ url }) });
       expect((await patch("https://example.com/")).status).toBe(400);
       list = await (await patch("https://youtu.be/8U_c9mUY-Sg?si=a")).json();
@@ -416,6 +416,49 @@ describe("車載動画(/api/videos)", () => {
       expect((await fetch(`${base}/none`, { method: "PATCH", body: "{}" })).status).toBe(404);
       await fetch(`${base}/2026-11-13_23-47-08`, { method: "DELETE" });
       expect(await (await fetch(base)).json()).toEqual([]);
+    } finally {
+      app.close();
+    }
+  });
+});
+
+describe("Part 分けで作り直したときの古い動画(/api/videos)", () => {
+  it("分けない版と Part の入れ替えで、URL を貼っていない古いものは残らない", async () => {
+    const app = createApp().listen(0);
+    await new Promise((ok) => app.once("listening", ok));
+    const base = `http://localhost:${app.address().port}/api/videos`;
+    const ids = async () => (await (await fetch(base)).json()).map((v) => v.id).sort();
+    try {
+      const post = (b) => fetch(base, { method: "POST", body: JSON.stringify(b) });
+      const c = (start) => [{ start, dur: 600, offset: 0 }];
+      // 前から残っている古い分けない版(サーバーの再起動だけで表示から消える)
+      writeFileSync(
+        join(process.env.RECORD_FILE, "..", "videos.json"),
+        JSON.stringify([
+          { id: "2026-11-28_23-31-10", clips: c(1764340270) },
+          { id: "2026-11-28_23-31-10_part2", clips: c(1764365089) },
+          { id: "2026-11-01_10-00-00", youtube: "8U_c9mUY-Sg", clips: c(1761958800) },
+          { id: "2026-11-01_10-00-00_part1", clips: c(1761958800) },
+        ]),
+      );
+      expect(await ids()).toEqual(["2026-11-01_10-00-00", "2026-11-01_10-00-00_part1", "2026-11-28_23-31-10_part2"]);
+      // Part を送ると URL の無い分けない版は消える(URL を貼ったものは残る)
+      await post({ id: "2026-11-28_23-31-10_part1", clips: c(1764340270) });
+      await post({ id: "2026-11-28_23-31-10_part3", clips: c(1764370000) });
+      expect(await ids()).toEqual([
+        "2026-11-01_10-00-00",
+        "2026-11-01_10-00-00_part1",
+        "2026-11-28_23-31-10_part1",
+        "2026-11-28_23-31-10_part2",
+        "2026-11-28_23-31-10_part3",
+      ]);
+      // Part の数を送れば、減った分も消える
+      await post({ id: "2026-11-28_23-31-10_part2", clips: c(1764365089), parts: 2 });
+      expect((await ids()).filter((i) => i.startsWith("2026-11-28"))).toEqual(["2026-11-28_23-31-10_part1", "2026-11-28_23-31-10_part2"]);
+      // 分けない版に戻すと Part は消える
+      await fetch(`${base}/2026-11-28_23-31-10_part1`, { method: "PATCH", body: JSON.stringify({ url: "https://youtu.be/AAAAAAAAAAA" }) });
+      await post({ id: "2026-11-28_23-31-10", clips: c(1764340270) });
+      expect((await ids()).filter((i) => i.startsWith("2026-11-28"))).toEqual(["2026-11-28_23-31-10", "2026-11-28_23-31-10_part1"]);
     } finally {
       app.close();
     }
