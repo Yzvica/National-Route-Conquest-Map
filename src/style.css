@@ -533,3 +533,17 @@ body:has(#detail:not([hidden])) #replay { right: 324px; }
 .navi-courses select { flex: 1; min-width: 0; }
 .navi-courses input[type="text"] { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font-size: 14px; }
 .navi-insert-here { color: var(--accent, #c2185b); font-size: 13px; font-weight: 700; padding: 2px 0 2px 2.5em !important; }
+
+/* 場所ごとの道の酔いやすさ(ログ詳細の運転評価・地図の色分け) */
+.road-sections { margin-top: 8px; }
+.road-color-toggle { display: flex; gap: 4px; margin: 4px 0; }
+.road-color-toggle button { padding: 2px 8px; font-size: 12px; border: 1px solid var(--line); border-radius: 12px; background: transparent; color: inherit; cursor: pointer; }
+.road-color-toggle button.on { background: #6d4c41; border-color: #6d4c41; color: #fff; }
+.road-legend { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 6px; font-size: 11px; color: var(--muted); }
+.road-legend i, .road-swatch { display: inline-block; width: 14px; height: 4px; margin-right: 3px; vertical-align: middle; border-radius: 2px; }
+.road-table { font-size: 12px; font-variant-numeric: tabular-nums; }
+.road-table tbody tr { cursor: pointer; }
+.road-table tbody tr:hover { background: rgba(127, 127, 127, 0.12); }
+.road-table .road-stars { color: #8d6e63; letter-spacing: 1px; white-space: nowrap; }
+.road-popup .maplibregl-popup-content { white-space: pre-line; font-size: 12px; }
+.road-table-wrap { max-height: 280px; overflow-y: auto; }

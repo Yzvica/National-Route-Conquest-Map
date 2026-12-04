@@ -26,10 +26,13 @@ import {
   fitBox,
   showTrack,
   showDriveEvents,
+  showRoadSections,
+  focusRoadSection,
   flyToEvent,
   type PrefShapes,
   JAPAN_BOUNDS,
 } from "./map";
+import { roadColor } from "./roadSections";
 import { judgeLog, logDate, matchAll, parseTrackText, type JudgeData } from "./judge";
 import { REGIONS, prefName } from "./prefs";
 import { comparePrefRefs, mergePrefData, prefFileName, prefRouteLabel, prefsOfTrack, splitPrefRef } from "./prefroads";
@@ -1568,7 +1571,7 @@ async function openLog(id: string) {
     if (log.score !== undefined) {
       const ev = await getEval(id);
       if (!updateDetail(id, { ev })) return;
-      showDriveEvents(map, (ev?.events ?? []).map((e) => ({ lat: e.lat, lon: e.lon, label: eventLabel(e) })));
+      showDriveEvents(map, (ev?.events ?? []).map((e) => ({ lat: e.lat, lon: e.lon, label: eventLabel(e) })), ev?.road?.sections);
     }
     updateDetail(id, { routes: await logRoutes(id, track) });
   } catch (e) {
@@ -1610,7 +1613,7 @@ async function openTrip(id: string) {
     const mode = periodTrips.find((t) => t.id === id)?.mode;
     if (!updateTripDetail(id, { stats: tripStats(track, maxKmhOf(mode)), ev: d.eval, weather: d.weather, weatherError: d.weatherError })) return;
     const trip = periodTrips.find((t) => t.id === id);
-    if (d.eval) showDriveEvents(map, d.eval.events.map((e) => ({ lat: e.lat, lon: e.lon, label: eventLabel(e) })));
+    if (d.eval) showDriveEvents(map, d.eval.events.map((e) => ({ lat: e.lat, lon: e.lon, label: eventLabel(e) })), d.eval.road?.sections);
     if (trip?.mode === "ride" && track.length) updateTripDetail(id, { routes: await logRoutes(`trip:${id}`, track).catch(() => null) });
   } catch (e) {
     updateTripDetail(id, { error: (e as Error).message });
@@ -1869,6 +1872,20 @@ function onLogClick(e: MouseEvent) {
   }
   if (el.closest("#detail-fold")) {
     setMapOnly(!mapOnly());
+    return true;
+  }
+  const colorBtn = el.closest<HTMLElement>("[data-road-color]");
+  if (colorBtn) {
+    roadColor.mode = colorBtn.dataset.roadColor === "score" ? "score" : "stars";
+    showRoadSections(map);
+    renderLogs();
+    return true;
+  }
+  const secRow = el.closest<HTMLElement>("[data-road-sec]");
+  if (secRow) {
+    e.preventDefault();
+    const sec = evals.get(secRow.dataset.logId!)?.road?.sections?.[Number(secRow.dataset.roadSec)];
+    if (sec) focusRoadSection(map, sec, detailPadding());
     return true;
   }
   const evLink = el.closest<HTMLElement>("[data-ev]");

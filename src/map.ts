@@ -1,6 +1,8 @@
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { roadColor, roadSectionBox, roadSectionFeatures, roadSectionLabel } from "./roadSections";
+import type { DriveRoadSection } from "./store";
 // MapLibre 6 は描画用の worker を別ファイルで読む。Vite の出力に含めて、その場所を教える
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { splitLoaderOf } from "./splitData";
@@ -703,8 +705,10 @@ export function fitBox(map: maplibregl.Map, box: [[number, number], [number, num
   map.fitBounds(box, { padding, maxZoom: 13 });
 }
 
-/** 運転評価の出来事(急ブレーキ・急ハンドルなど)を地図に点で出す。空なら消す */
-export function showDriveEvents(map: maplibregl.Map, events: { lat: number; lon: number; label: string }[]) {
+/** 運転評価の出来事(急ブレーキ・急ハンドルなど)を地図に点で出す。空なら消す。
+ * sections(場所ごとの道の酔いやすさ)を渡すと、経路をその区間ごとに色分けして出す(省くと消す) */
+export function showDriveEvents(map: maplibregl.Map, events: { lat: number; lon: number; label: string }[], sections: DriveRoadSection[] = []) {
+  showRoadSections(map, sections);
   const data = {
     type: "FeatureCollection" as const,
     features: events.map((e) => ({
@@ -730,6 +734,48 @@ export function showDriveEvents(map: maplibregl.Map, events: { lat: number; lon:
     if (!f) return;
     new maplibregl.Popup().setLngLat(e.lngLat).setText(String(f.properties.label)).addTo(map);
   });
+}
+
+let shownSections: DriveRoadSection[] = [];
+
+/** 場所ごとの道の酔いやすさで経路を色分けする(空なら消す)。色の種類は roadColor.mode */
+export function showRoadSections(map: maplibregl.Map, sections: DriveRoadSection[] = shownSections) {
+  shownSections = sections;
+  const data = { type: "FeatureCollection" as const, features: roadSectionFeatures(sections, roadColor.mode) };
+  const src = map.getSource("road-sections") as GeoJSONSource | undefined;
+  if (src) {
+    src.setData(data);
+    return;
+  }
+  map.addSource("road-sections", { type: "geojson", data });
+  // 出来事の点の下、選んだログの線の上に出す
+  const before = map.getLayer("drive-events") ? "drive-events" : undefined;
+  map.addLayer(
+    { id: "road-sections-casing", type: "line", source: "road-sections", layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 6, 5, 14, 9] as never, "line-opacity": 0.9 } },
+    before,
+  );
+  map.addLayer(
+    { id: "road-sections", type: "line", source: "road-sections", layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": ["get", "color"] as never, "line-width": ["interpolate", ["linear"], ["zoom"], 6, 3, 14, 6] as never } },
+    before,
+  );
+  map.on("click", "road-sections", (e) => {
+    const f = e.features?.[0];
+    if (!f) return;
+    new maplibregl.Popup({ className: "road-popup" }).setLngLat(e.lngLat).setText(String(f.properties.label)).addTo(map);
+  });
+  map.on("mouseenter", "road-sections", () => (map.getCanvas().style.cursor = "pointer"));
+  map.on("mouseleave", "road-sections", () => (map.getCanvas().style.cursor = ""));
+}
+
+/** 道の酔いやすさの区間の1つに地図を合わせ、説明を出す */
+export function focusRoadSection(map: maplibregl.Map, sec: DriveRoadSection, padding: number | maplibregl.PaddingOptions = 40) {
+  const box = roadSectionBox(sec);
+  if (!box) return;
+  map.fitBounds(box, { padding, maxZoom: 15 });
+  const mid = sec.coords[Math.floor(sec.coords.length / 2)];
+  new maplibregl.Popup({ className: "road-popup" }).setLngLat(mid).setText(roadSectionLabel(sec)).addTo(map);
 }
 
 /** 出来事の1つを地図の真ん中に出す */
