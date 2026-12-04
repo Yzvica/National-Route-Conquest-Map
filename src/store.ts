@@ -219,6 +219,30 @@ export interface DriveRoad {
   stars: number;
   /** 1 km あたりの曲がり(度/km) */
   curv_deg_km: number;
+  /** 約 1 km ごとの区間(評価の版 5 から)。道の分は区間ごとに差し引いて合わせている */
+  sections?: DriveRoadSection[];
+}
+
+/** 道の酔いやすさの区間(drive_eval.road_sections) */
+export interface DriveRoadSection {
+  start_unix: number;
+  end_unix: number;
+  /** 走り始めからの距離(km) */
+  from_km: number;
+  dist_m: number;
+  moving_s: number;
+  /** 差し引く前の実測(m/s²) */
+  sick_raw: number;
+  /** 道の分(m/s²) */
+  road: number;
+  /** 差し引いた値(m/s²) */
+  sick: number;
+  /** 差し引いた値を酔いやすさの基準で点にしたもの */
+  score: number;
+  stars: number;
+  curv_deg_km: number;
+  /** 形([経度, 緯度]、約 100 m ごと) */
+  coords: [number, number][];
 }
 
 export interface DriveEval {

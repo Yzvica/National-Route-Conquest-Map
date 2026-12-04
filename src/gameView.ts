@@ -19,6 +19,7 @@ import { prefName } from "./prefs";
 import type { Trip } from "./trips";
 import type { Progress } from "./stats";
 import type { DriveEval, SavedLog } from "./store";
+import { roadColor, roadSectionsView } from "./roadSections";
 import { DATASET_LABELS, type Coverage, type DatasetKind, type RouteData } from "./types";
 
 // toLocaleString は呼ぶたびに書式を作り直して遅いので、桁数ごとに一度だけ作る
@@ -264,7 +265,10 @@ export function driveEvalView(open: OpenEval): string {
       ev.road
         ? `<div class="road-eval" title="走った道を、カーブの横G 0.15G 以下でていねいに走った場合の揺れ。点数には入れていません">
         <span>道の酔いやすさ</span> <span class="road-stars">${roadStars(ev.road.stars)}</span>
-        <span class="eval-basis">道の分 ${num(ev.road.sick, 2)} m/s²(差し引く前 ${num(ev.road.sick_raw, 2)})・曲がり ${num(ev.road.curv_deg_km, 0)} 度/km。酔いやすさはこの道の分を差し引いて採点し、★は点数に入れていません</span></div>`
+        <span class="eval-basis">道の分 ${num(ev.road.sick, 2)} m/s²(差し引く前 ${num(ev.road.sick_raw, 2)})・曲がり ${num(ev.road.curv_deg_km, 0)} 度/km。${
+          ev.road.sections?.length ? "酔いやすさは約 1 km ごとにこの区間の道の分を差し引いて採点し" : "酔いやすさはこの道の分を差し引いて採点し"
+        }、★は点数に入れていません</span></div>
+        ${roadSectionsView(ev.road.sections, open.id, roadColor.mode)}`
         : ""
     }
     <h4>出来事 <span class="muted">${ev.events.length ? [...counts].map(([k, n]) => `${esc(k)} ${n}`).join(" / ") : "0 件"}</span></h4>
