@@ -9,6 +9,7 @@
 //      高速道路の上には経由地を置かず Google マップに任せ、降りた少し先に経由地を置いて降りる IC を決める
 //   3. Google マップの URL は経由地が最大9個(スマホのブラウザは3個)なので、区間ごとに複数のリンクに分ける
 // 出発地は入れない(=現在地から)。前のリンクの目的地に着いたら次のリンクを開く使い方。
+import type { EdgeKind } from "./travelTime";
 import type { LonLat, Ramp, Segment } from "./types";
 
 /** 地図で選んだ点 */
@@ -64,6 +65,10 @@ export interface NaviPlan {
   freshSpans: { from: number; to: number }[];
   /** まだ通っていない道の長さ(m。区間の走行済みの割合で按分)。NaviOptions.fresh を渡したときだけ */
   freshLength: number;
+  /** 道筋の辺(path[k]→path[k+1])の中身。所要時間の見積もり(travelTime.ts)に使う */
+  edgeKinds: EdgeKind[];
+  /** 選んだ点(2番目以降。最後は到着)に着く道筋の点の添字 */
+  stops: number[];
 }
 
 export interface NaviOptions {
@@ -1109,7 +1114,9 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
     links.push({ url: googleMapsUrl(ways, dest), from: prevAt, to: dest.at, routes: rs, waypoints: ways, dest });
     prevAt = dest.at;
   }
-  return { path: pos, length: acc[end], waypoints, routes: spans.map((sp) => sp.ref), links, acc, freeSpans, expSpans, spans, junctions: graph.junctionsOf(nodes), rampSpans, freshSpans, freshLength };
+  const edgeKinds: EdgeKind[] = edges.map((e) => (e.seg >= 0 ? graph.segments[e.seg] : e.seg === SEG_FREE ? "free" : e.seg === SEG_RAMP ? "ramp" : "link"));
+  const stops = [...picked, end];
+  return { path: pos, length: acc[end], waypoints, routes: spans.map((sp) => sp.ref), links, acc, freeSpans, expSpans, spans, junctions: graph.junctionsOf(nodes), rampSpans, freshSpans, freshLength, edgeKinds, stops };
 }
 
 const round5 = (v: number) => Math.round(v * 1e5) / 1e5;

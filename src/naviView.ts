@@ -10,6 +10,7 @@ import { compareRoute, decodePolyline, fixPoint, originOf, type RouteCheck } fro
 import { prefRouteLabel } from "./prefroads";
 import { cardFileName, composeCard, openCardModal, renderRouteMap, type CardInfo, type CardLine } from "./shareCard";
 import { splitLoaderOf } from "./splitData";
+import { BAND_LABELS, clockText, durationText, planTimes, scaleTimes, timeBand, withBreaks, type PlanTimes, type SpeedProfile } from "./travelTime";
 import type { Coverage, LonLat, PrefRoadIndex, RouteData, Segment } from "./types";
 
 export interface NaviContext {
@@ -54,7 +55,20 @@ interface Course {
   savedAt?: string;
   /** アプリの音声案内のデータがあるか(MiniPC に保存したとき) */
   guide?: { length: number; maneuvers: number };
+  /** 出発日時(datetime-local の値。ないときは「今」) */
+  depart?: string;
+  /** 休憩(BREAKS のキー) */
+  breaks?: BreakKey;
 }
+
+/** 休憩: 走った時間ごとに休む時間(分) */
+const BREAKS = {
+  none: { label: "入れない", every: 0, min: 0 },
+  b2h10: { label: "2時間ごとに10分", every: 120, min: 10 },
+  b2h20: { label: "2時間ごとに20分", every: 120, min: 20 },
+  b90m15: { label: "1時間半ごとに15分", every: 90, min: 15 },
+} as const;
+type BreakKey = keyof typeof BREAKS;
 
 const POINTS_KEY = "kokudo-navi-points";
 const EXTRA_KEY = "kokudo-navi-extra";
@@ -62,6 +76,8 @@ const MODE_KEY = "kokudo-navi-mode";
 const PER_LINK_KEY = "kokudo-navi-per-link";
 const FRESH_KEY = "kokudo-navi-fresh";
 const REUSE_KEY = "kokudo-navi-avoid-reuse";
+const DEPART_KEY = "kokudo-navi-depart";
+const BREAKS_KEY = "kokudo-navi-breaks";
 /** MiniPC に保存できないとき(静的な公開版など)のコースの置き場所 */
 const COURSES_KEY = "kokudo-navi-courses";
 const API = "/api";
@@ -89,6 +105,16 @@ let checks: (RouteCheck | { error: string } | null)[] = [];
 let checking = false;
 let courses: Course[] = [];
 let coursesOnServer = true;
+/** 自分のログの区間ごとの速さ(MiniPC。なければ null、まだ読んでいなければ undefined) */
+let speedProfile: SpeedProfile | null | undefined;
+/** 道筋の所要時間(出発日時と休憩を入れたもの) */
+let times: PlanTimes | null = null;
+/** 道筋のうち、自分の走った速さがある区間の長さ(m) */
+let ownLength = 0;
+/** Google で確かめたときの出発時刻(ms)。出発日時を変えたら、その Google の時間は使わない */
+let checkedDepart: number | null = null;
+/** 所要時間を Google の渋滞予測に合わせたか */
+let timesFromGoogle = false;
 /** 道筋に出てくる都道府県道の名前 */
 const prefNames = new Map<string, string>();
 
@@ -117,6 +143,60 @@ const freshLevel = (): FreshLevel => {
   const f = readJson<string>(FRESH_KEY, "off");
   return f === "some" || f === "strong" ? f : "off";
 };
+
+/** 出発日時(datetime-local の値。空なら今) */
+const departValue = (): string => readJson<string>(DEPART_KEY, "");
+/** 出発時刻(UNIX ミリ秒)。datetime-local の値は端末の時刻帯で読む */
+function departMs(): number {
+  const v = departValue();
+  const t = v ? new Date(v).getTime() : NaN;
+  return Number.isFinite(t) ? t : Date.now();
+}
+const breakKey = (): BreakKey => {
+  const b = readJson<string>(BREAKS_KEY, "none");
+  return b in BREAKS ? (b as BreakKey) : "none";
+};
+
+async function loadSpeeds() {
+  if (speedProfile !== undefined) return;
+  speedProfile = null;
+  try {
+    const r = await fetch(`${API}/navi/speeds`);
+    if (r.ok && r.headers.get("content-type")?.includes("json")) {
+      const p = (await r.json()) as SpeedProfile;
+      if (p?.v === 1 && p.seg && p.cls) speedProfile = p;
+    }
+  } catch {
+    // 速さがなくても、道の種類の目安で出せる
+  }
+  updateTimes();
+  render();
+}
+
+/** 道筋の所要時間を出し直す(道筋・出発日時・休憩・速さが変わったとき) */
+function updateTimes() {
+  if (!plan) {
+    times = null;
+    ownLength = 0;
+    return;
+  }
+  let t = planTimes(plan.acc, plan.edgeKinds, departMs(), speedProfile);
+  // どのリンクも Google(渋滞予測)で確かめてあれば、リンクごとの時間を Google に合わせる
+  const p = plan;
+  timesFromGoogle =
+    checkedDepart !== null &&
+    Math.abs(checkedDepart - departMs()) < 60_000 &&
+    checks.length === p.links.length &&
+    checks.every((c) => c && "line" in c && c.duration > 0);
+  if (timesFromGoogle) t = scaleTimes(p.acc, t, p.links.map((l, i) => ({ from: l.from, to: l.to, sec: (checks[i] as RouteCheck).duration })));
+  const b = BREAKS[breakKey()];
+  times = b.every ? withBreaks(t, b.every * 60, b.min * 60) : t;
+  ownLength = 0;
+  if (speedProfile)
+    plan.edgeKinds.forEach((e, k) => {
+      if (typeof e !== "string" && speedProfile!.seg[e.id]?.length) ownLength += plan!.acc[k + 1] - plan!.acc[k];
+    });
+}
 
 /** 前の区間で通った道を、後の区間でなるべく通らない(既定は避ける) */
 const avoidReuse = (): boolean => readJson<boolean>(REUSE_KEY, true) !== false;
@@ -151,6 +231,7 @@ export function openNavi(c: NaviContext) {
     points = readJson<NaviPoint[]>(POINTS_KEY, []);
     extra = readJson<NaviPoint[]>(EXTRA_KEY, []);
     void loadCourses();
+    void loadSpeeds();
   }
   panel.hidden = false;
   fitNext = true;
@@ -357,6 +438,7 @@ async function compute() {
     message = (e as Error).message;
   }
   busy = false;
+  updateTimes();
   drawPlan(plan);
   render();
   if (plan && fitNext) {
@@ -511,6 +593,44 @@ function pathFeatures(p: NaviPlan) {
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 const kmText = (m: number) => (m / 1000).toFixed(1);
 
+/** 道筋の点 i(選んだ点)に着く時刻 */
+function arriveAt(i: number): string {
+  if (!plan || !times || i === 0) return "";
+  const k = plan.stops[i - 1];
+  if (k === undefined) return "";
+  const dep = departMs();
+  return ` <span class="navi-eta">${clockText(dep + times.t[k] * 1000, dep)}着</span>`;
+}
+
+/** リンクの区間にかかる時間 */
+function linkTime(from: number, to: number): string {
+  if (!plan || !times) return "";
+  const a = plan.acc.findIndex((m) => m >= from - 0.5);
+  const b = plan.acc.findIndex((m) => m >= to - 0.5);
+  if (a < 0 || b < 0) return "";
+  return `・約${durationText(times.t[b] - times.t[a])}`;
+}
+
+/** 所要時間のまとめ(道筋の下に出す) */
+function timeSummary(): string {
+  if (!plan || !times) return "";
+  const dep = departMs();
+  const b = BREAKS[breakKey()];
+  const ownPct = plan.length > 0 ? Math.round((ownLength / plan.length) * 100) : 0;
+  const how = timesFromGoogle
+    ? "Google の渋滞予測に合わせた時間"
+    : speedProfile
+      ? `道の種類の目安を自分の走行ログ ${speedProfile.logs} 本の速さで直した時間(道筋の${ownPct}%は走ったときの速さ)`
+      : "道の種類の目安の時間(自分のログの速さはまだありません)";
+  const stale = checkedDepart !== null && Math.abs(checkedDepart - dep) >= 60_000 && checks.some((c) => c && "line" in c);
+  return (
+    `<br><span class="navi-eta-total">所要 約${durationText(times.total)}${b.every ? `(休憩込み)` : ""}・` +
+    `${clockText(dep)}発 → ${clockText(dep + times.total * 1000, dep)}着</span>` +
+    `<br><span class="muted">${esc(how)}。出発は${BAND_LABELS[timeBand(dep)]}の速さ。` +
+    `その日の渋滞・事故・工事は入っていないので目安です${stale ? "。出発日時を変えたので、Google の時間は使っていません(もう一度確かめてください)" : ""}</span>`
+  );
+}
+
 function render() {
   if (!panel || !ctx) return;
   const name = routeName;
@@ -520,7 +640,7 @@ function render() {
     .map(
       (_, i) =>
         (insertAt === i ? `<li class="navi-insert-here">ここに入れます: 地図を押してください</li>` : "") +
-        `<li><span class="navi-no">${pointLabel(i)}</span><span class="navi-road">${esc(labels[i] || "")}</span>` +
+        `<li><span class="navi-no">${pointLabel(i)}</span><span class="navi-road">${esc(labels[i] || "")}${arriveAt(i)}</span>` +
         `<button type="button" data-up="${i}" aria-label="前へ動かす" title="前へ"${i === 0 ? " disabled" : ""}>↑</button>` +
         `<button type="button" data-down="${i}" aria-label="後ろへ動かす" title="後ろへ"${i === points.length - 1 ? " disabled" : ""}>↓</button>` +
         `<button type="button" data-insert="${i + 1}" aria-label="この後に点を入れる" title="この後に点を入れる"${i === points.length - 1 ? " disabled" : ""}>＋</button>` +
@@ -528,6 +648,14 @@ function render() {
     )
     .join("");
   const per = perLink();
+  const dv = departValue();
+  const bk = breakKey();
+  const timeForm =
+    `<div class="navi-row navi-time"><label>出発 <input type="datetime-local" data-act="depart" value="${esc(dv)}"></label>` +
+    (dv ? `<button type="button" data-act="depart-now">今にする</button>` : `<span class="muted">(空なら今)</span>`) +
+    `<label>休憩 <select data-act="breaks">` +
+    (Object.keys(BREAKS) as BreakKey[]).map((k) => `<option value="${k}"${bk === k ? " selected" : ""}>${BREAKS[k].label}</option>`).join("") +
+    `</select></label></div>`;
   let result = "";
   if (busy) result = `<p class="muted">道筋を計算中…</p>`;
   else if (message) result = `<p class="navi-error">${esc(message)}</p>`;
@@ -539,6 +667,7 @@ function render() {
     result =
       `<p class="navi-summary">${plan.routes.map((r) => esc(name(r))).join(" → ")}<br>` +
       `約${kmText(plan.length)}km・経由地 ${plan.waypoints.length - 1} 個・リンク ${plan.links.length} 本` +
+      timeSummary() +
       `<br>まだ通っていない道 約${kmText(plan.freshLength)}km(${plan.length > 0 ? Math.round((plan.freshLength / plan.length) * 100) : 0}%)` +
       (plan.freshSpans.length ? `<span class="muted">・線の真ん中が橙の所</span>` : "") +
       (expLen > 0 ? `<br><span class="muted">緑は高速道路(約${kmText(expLen)}km。経由地は置かず、どの高速道路を通るかは Google マップに任せる)</span>` : "") +
@@ -553,11 +682,12 @@ function render() {
             : "error" in c
               ? `<br><span class="navi-error">${esc(c.error)}</span>`
               : `<br><span class="${c.offs.length ? "navi-error" : "navi-ok"}">Google ${kmText(c.googleLength)}km` +
+                (c.duration > 0 ? `・${durationText(c.duration)}(渋滞予測)` : "") +
                 (c.offs.length ? `・道筋から外れる所 ${c.offs.length} か所` : "・道筋どおり") +
                 `</span>`;
           return (
             `<li><span class="navi-dot" style="background:${COLORS[i % COLORS.length]}"></span>` +
-            `<span class="navi-link-text">${l.routes.map((r) => esc(name(r))).join(" → ")}<br><span class="muted">${kmText(l.from)}〜${kmText(l.to)}km・経由地 ${l.waypoints.length} 個</span>${check}</span>` +
+            `<span class="navi-link-text">${l.routes.map((r) => esc(name(r))).join(" → ")}<br><span class="muted">${kmText(l.from)}〜${kmText(l.to)}km・経由地 ${l.waypoints.length} 個${linkTime(l.from, l.to)}</span>${check}</span>` +
             `<a class="button" href="${esc(l.url)}" target="_blank" rel="noopener">開く</a>` +
             `<button type="button" data-copy="${i}">コピー</button></li>`
           );
@@ -569,7 +699,7 @@ function render() {
       (typeof navigator.share === "function" ? `<button type="button" data-act="share">共有</button>` : "") +
       `</div>` +
       `<div class="navi-row">` +
-      `<button type="button" data-act="check"${checking ? " disabled" : ""}>${checking ? "Google に問い合わせ中…" : `Google で確かめる(${plan.links.length} 回)`}</button>` +
+      `<button type="button" data-act="check"${checking ? " disabled" : ""}>${checking ? "Google に問い合わせ中…" : `Google で確かめる・渋滞予測(${plan.links.length} 回)`}</button>` +
       (offCount ? `<button type="button" data-act="fix">外れた所に経由地を足す</button>` : "") +
       (extra.length ? `<button type="button" data-act="clear-extra">足した経由地 ${extra.length} 個を消す</button>` : "") +
       `</div>` +
@@ -606,6 +736,7 @@ function render() {
     `<button type="button" data-act="back"${points.length >= 2 ? "" : " disabled"}>出発に戻る</button>` +
     `<button type="button" data-act="clear" class="danger"${points.length ? "" : " disabled"}>全部消す</button>` +
     `</div>` +
+    timeForm +
     `<label class="navi-per">1本のリンクの経由地 <select data-act="per">` +
     `<option value="9"${per === 9 ? " selected" : ""}>9 個(Google マップのアプリ)</option>` +
     `<option value="3"${per === 3 ? " selected" : ""}>3 個(スマホのブラウザ)</option>` +
@@ -648,11 +779,11 @@ async function saveCourse() {
     return;
   }
   courseName = nm;
-  const course: Course = { name: nm, points: points.map(nf), mode: mode(), fresh: freshLevel(), avoidReuse: avoidReuse(), extra: extra.map(nf) };
+  const course: Course = { name: nm, points: points.map(nf), mode: mode(), fresh: freshLevel(), avoidReuse: avoidReuse(), extra: extra.map(nf), depart: departValue() || undefined, breaks: breakKey() };
   if (coursesOnServer) {
     try {
       // iPhone アプリの音声案内のデータも一緒に送る(道筋ができているとき)
-      const guide = plan ? buildGuide(plan, nm, routeName) : undefined;
+      const guide = plan ? buildGuide(plan, nm, routeName, times?.t) : undefined;
       const r = await fetch(`${API}/navi/courses`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...course, guide }) });
       if (!r.ok) throw new Error(String(r.status));
       courses = (await r.json()) as Course[];
@@ -684,6 +815,8 @@ function openCourse() {
   writeJson(MODE_KEY, c.mode);
   writeJson(FRESH_KEY, c.fresh ?? "off");
   writeJson(REUSE_KEY, c.avoidReuse !== false);
+  writeJson(DEPART_KEY, c.depart ?? "");
+  writeJson(BREAKS_KEY, c.breaks && c.breaks in BREAKS ? c.breaks : "none");
   fitNext = true;
   changed();
 }
@@ -713,14 +846,20 @@ async function checkWithGoogle() {
   if (!p || checking) return;
   checking = true;
   checks = p.links.map(() => null);
+  // 出発日時の渋滞予測で問い合わせる。2本目からは、前のリンクの目的地に着くころ(今の見積もり)を出発にする
+  const dep = departMs();
+  checkedDepart = dep;
+  const est = times;
   render();
   for (let i = 0; i < p.links.length; i++) {
     const l = p.links[i];
+    const k = p.acc.findIndex((m) => m >= l.from - 0.5);
+    const legDepart = dep + (est && k >= 0 ? est.t[k] * 1000 : 0);
     try {
       const r = await fetch(`${API}/gmaps/route`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ origin: originOf(p, i), destination: nf(l.dest), waypoints: l.waypoints.map(nf) }),
+        body: JSON.stringify({ origin: originOf(p, i), destination: nf(l.dest), waypoints: l.waypoints.map(nf), traffic: true, departureTime: new Date(legDepart).toISOString() }),
       });
       const body = (await r.json().catch(() => ({ error: `MiniPC の応答 ${r.status}` }))) as { distance?: number; duration?: number; polyline?: string; error?: string };
       if (plan !== p) break; // 問い合わせ中に道筋が変わった
@@ -737,6 +876,7 @@ async function checkWithGoogle() {
   }
   checking = false;
   if (plan === p) {
+    updateTimes();
     drawPlan(p);
     render();
   }
@@ -835,6 +975,11 @@ function onPanelClick(e: MouseEvent) {
     case "fix":
       fixOffs();
       break;
+    case "depart-now":
+      writeJson(DEPART_KEY, "");
+      updateTimes();
+      render();
+      break;
     case "clear-extra":
       extra = [];
       changed();
@@ -868,6 +1013,11 @@ function onPanelChange(e: Event) {
   if (el.dataset.act === "fresh") {
     writeJson(FRESH_KEY, el.value);
     schedule();
+  }
+  if (el.dataset.act === "depart" || el.dataset.act === "breaks") {
+    writeJson(el.dataset.act === "depart" ? DEPART_KEY : BREAKS_KEY, el.value);
+    updateTimes();
+    render();
   }
 }
 

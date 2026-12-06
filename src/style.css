@@ -511,6 +511,9 @@ body:has(#detail:not([hidden])) #replay { right: 324px; }
 .navi-row button { padding: 6px 10px; }
 .navi-per select { margin-left: 4px; }
 .navi-summary { font-weight: 700; }
+.navi-eta { color: var(--fg); font-weight: 700; white-space: nowrap; }
+.navi-eta-total { color: #1a73e8; }
+.navi-time label { display: inline-flex; align-items: center; gap: 4px; }
 .navi-error { color: var(--accent); }
 .navi-links li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
 .navi-links .button { padding: 6px 10px; text-decoration: none; }

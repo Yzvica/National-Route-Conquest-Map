@@ -35,6 +35,10 @@ export interface NaviGuide {
   free: [number, number][];
   /** 高速道路の区間 [始めの添字, 終わりの添字] */
   exp: [number, number][];
+  /** pts の各点に着くまでの秒数(地図で見積もった所要時間。休憩込み)。古いデータにはない */
+  ts?: number[];
+  /** 全体の秒数。古いデータにはない */
+  total?: number;
 }
 
 /** 交差点で「曲がる」とみなす角度 */
@@ -196,7 +200,7 @@ interface Cand {
 }
 
 /** ナビの道筋から、アプリに渡す案内のデータを作る */
-export function buildGuide(plan: NaviPlan, name: string, routeName: (ref: string) => string): NaviGuide {
+export function buildGuide(plan: NaviPlan, name: string, routeName: (ref: string) => string, times?: number[]): NaviGuide {
   const { path, acc, spans } = plan;
   const end = path.length - 1;
   const inSpan = (list: { from: number; to: number }[], m: number) => list.some((s) => m > s.from + 1 && m < s.to - 1);
@@ -294,5 +298,6 @@ export function buildGuide(plan: NaviPlan, name: string, routeName: (ref: string
     roads,
     free: freeIdx.map(([a, b]) => [r(a), r(b)]),
     exp: expIdx.map(([a, b]) => [r(a), r(b)]),
+    ...(times && times.length === path.length ? { ts: idx.map((i) => Math.round(times[i])), total: Math.round(times[end]) } : {}),
   };
 }

@@ -1,20 +1,25 @@
 // MiniPC のサーバーで走行ログを判定する worker(server/server.mjs が worker_threads で動かす)。
 // npm run build で server/build/judgeWorker.js にまとめる。
 // 道路データ(数百MB)は読み込みに時間がかかるので、HTTP を受けるスレッドとは分けて動かす
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { gunzipSync } from "node:zlib";
-import { judgeLog, type JudgeData } from "./judge";
+import { judgeLog, matchAll, parseTrackText, type JudgeData } from "./judge";
+import { aggregateSpeeds, segmentSpeeds, type SegSpeed } from "./travelTime";
 import { prefFileName, prefsOfTrack } from "./prefroads";
 import { RAIL_FILL_OPTIONS, railsFromData, type RailData } from "./railFill";
 import { fillTunnels, roadsFromData, type FilledSection, type SkippedSection } from "./tunnelFill";
-import type { PrefRoadIndex, RouteData, TrackPoint } from "./types";
+import type { PrefRoadIndex, RouteData, Segment, TrackPoint } from "./types";
 
 export interface JudgeRequest {
   seq: number;
   /** data/logs にある保存済みのログ(「保存時刻-名前.gz」) */
   logId?: string;
+  /** 区間ごとの速さを数える保存済みのログ(ナビの所要時間に使う。travelTime.ts) */
+  speedLog?: string;
+  /** これらのログ(speedLog で数えたもの)の速さをまとめた SpeedProfile を返す */
+  speedAggregate?: string[];
   /** iPhone の走行ロガーの走行フォルダ。location.csv のトンネルなどで途切れた区間を道路(電車は線路)に沿って補う */
   fillDir?: string;
 }
@@ -53,7 +58,7 @@ export interface JudgeResponse {
 /** 補い方の版(FillSummary.rev) */
 const FILL_REV = 3;
 
-const { dataDir, logsDir } = workerData as { dataDir: string; logsDir: string };
+const { dataDir, logsDir, speedsDir } = workerData as { dataDir: string; logsDir: string; speedsDir?: string };
 
 const readJson = <T>(path: string): T | undefined => {
   try {
@@ -137,8 +142,52 @@ async function fillDir(dir: string): Promise<FillSummary> {
   return summary;
 }
 
-parentPort!.on("message", async ({ seq, logId, fillDir: dir }: JudgeRequest) => {
+/** 保存済みのログ 1 本の、区間ごとの速さ(走ったと判定した区間だけ) */
+async function speedsOf(logId: string): Promise<Record<string, SegSpeed>> {
+  if (!data.kokudo) throw new Error("国道のデータ(dist/data/routes.json)がありません");
+  if (logId.includes("/") || logId.includes("\\")) throw new Error("bad log id");
+  const text = gunzipSync(readFileSync(join(logsDir, logId))).toString("utf8");
+  const track = parseTrackText(text, logName(logId));
+  if (track.length < 2 || track.every((p) => p.time === undefined)) return {};
+  const cov = await matchAll(track, data);
+  const sets: (RouteData | undefined)[] = [data.kokudo, data.expressway];
+  if (data.prefIndex) for (const code of prefsOfTrack(data.prefIndex, track)) sets.push(await data.loadPref(code));
+  const segs: Segment[] = [];
+  const seen = new Set<string>();
+  for (const d of sets)
+    for (const s of d?.segments ?? [])
+      if ((cov.get(s.id) ?? 0) >= 0.5 && !seen.has(s.id) && s.coords?.length >= 2) {
+        seen.add(s.id);
+        segs.push(s);
+      }
+  return segmentSpeeds(track, segs);
+}
+
+/** 速さのファイル(speedsDir/<ログ>.json)の名前 */
+const speedFile = (logId: string) => join(speedsDir ?? join(dataDir, "seg-speeds"), `${logId.replace(/\.gz$/, "")}.json`);
+
+parentPort!.on("message", async ({ seq, logId, fillDir: dir, speedLog, speedAggregate }: JudgeRequest) => {
   const reply = (r: Omit<JudgeResponse, "seq">) => parentPort!.postMessage({ seq, ...r } satisfies JudgeResponse);
+  if (speedAggregate !== undefined) {
+    const logs: Record<string, SegSpeed>[] = [];
+    for (const id of speedAggregate) {
+      const f = readJson<{ speeds?: Record<string, SegSpeed> }>(speedFile(id));
+      if (f?.speeds) logs.push(f.speeds);
+    }
+    parentPort!.postMessage({ seq, speeds: aggregateSpeeds(logs) });
+    return;
+  }
+  if (speedLog !== undefined) {
+    try {
+      const speeds = await speedsOf(speedLog);
+      mkdirSync(dirname(speedFile(speedLog)), { recursive: true });
+      writeAtomic(speedFile(speedLog), JSON.stringify({ v: 1, at: new Date().toISOString(), speeds }));
+      parentPort!.postMessage({ seq, speeds: { count: Object.keys(speeds).length } });
+    } catch (e) {
+      reply({ error: (e as Error).message });
+    }
+    return;
+  }
   if (dir !== undefined) {
     try {
       parentPort!.postMessage({ seq, fill: await fillDir(dir) });
