@@ -44,6 +44,10 @@ describe("サーバーでの判定", () => {
     const st = await get("/judge");
     expect(st.rev).toBe(1);
     expect(st.last).toMatchObject({ kind: "inbox", done: 1, total: 1, failed: [] });
+    // 判定のあとに、ナビの所要時間に使う区間の速さを数えてまとめる
+    const sp = await get("/navi/speeds");
+    expect(sp).toMatchObject({ v: 1, logs: 1, files: 1 });
+    expect(JSON.parse(readFileSync(join(recordDir, "seg-speeds", `${id.replace(/\.gz$/, "")}.json`), "utf8")).speeds.s1).toEqual([30, 0, 3, 200]);
   });
 
   it("判定し直すと、保存したログの結果で通った区間を置き換え、前の記録の控えを残す", async () => {

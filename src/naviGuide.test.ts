@@ -96,6 +96,17 @@ describe("buildGuide", () => {
     expect(g.roads.map((r) => r.name)).toEqual(["国道1号", "国道2号"]);
   });
 
+  it("所要時間を渡すと、間引いた点ごとの秒数と全体の秒数を入れる", () => {
+    const plan = ok(planNavi(new RoadGraph([...r1, ...r2]), [{ lon: 140.0, lat: 38.0 }, { lon: 140.0228, lat: 38.018 }]));
+    const t = plan.acc.map((m) => m / 10);
+    const g = buildGuide(plan, "テスト", name, t);
+    expect(g.ts).toHaveLength(g.pts.length / 2);
+    expect(g.ts![0]).toBe(0);
+    expect(g.total).toBe(Math.round(plan.length / 10));
+    expect(g.ts![g.ts!.length - 1]).toBe(g.total);
+    expect(buildGuide(plan, "テスト", name).ts).toBeUndefined();
+  });
+
   it("同じ道のまま交差点で曲がる所も案内する", () => {
     const plan = ok(planNavi(new RoadGraph([...r3, ...r4]), [{ lon: 140.1, lat: 38.0 }, { lon: 140.12, lat: 37.98 }]));
     expect(plan.junctions.length).toBeGreaterThan(0);

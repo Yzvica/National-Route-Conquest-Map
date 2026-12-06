@@ -3,8 +3,9 @@
 // ブラウザにはキーを渡さず、タイルはこのサーバーが取って渡す。保存(キャッシュ)はしない(Google の規約で禁止)。
 // 無料枠(2D Map Tiles は月 10 万回)を超えないよう、1日・1か月の回数に上限を設けて、超えたらタイルを返さない。
 //
-// ナビのリンクの確かめ(Routes API の Compute Routes)も中継する。Essentials の使い方(経由地10個まで・渋滞を見ない)だけにして、
-// 無料枠(月 1 万回)を超えないよう、タイルとは別に 1日・1か月の上限を設ける。
+// ナビのリンクの確かめ(Routes API の Compute Routes)も中継する。経由地は10個まで。ふだんは Essentials(渋滞を見ない。無料枠 月 1 万回)、
+// 出発日時を付けて頼まれたときだけ渋滞予測(TRAFFIC_AWARE。Pro。無料枠 月 5,000 回)で問い合わせる。
+// 無料枠を超えないよう、タイルとは別に 1日・1か月の上限(既定 100 回・3,000 回。両方の合計)を設ける。
 //
 // data/google-maps.json の例:
 //   { "key": "AIza...", "dailyLimit": 3000, "monthlyLimit": 90000, "routesDailyLimit": 100, "routesMonthlyLimit": 3000 }
@@ -167,8 +168,9 @@ export function createGmaps(dataDir) {
 
   /**
    * /api/gmaps/route: 出発・経由地(9個まで)・目的地を Google の Compute Routes に問い合わせて、道の長さと線を返す。
-   * body: { origin: {lat, lon}, destination: {lat, lon}, waypoints: [{lat, lon}, ...] }
-   * 返すもの: { distance(m), duration(秒), polyline(encoded) } か { error }
+   * body: { origin: {lat, lon}, destination: {lat, lon}, waypoints: [{lat, lon}, ...], traffic?: true, departureTime?: ISO 文字列 }
+   * traffic を付けると、出発日時(過去や無いときは今)の渋滞予測を入れた所要時間にする(Pro の料金区分)。
+   * 返すもの: { distance(m), duration(秒), staticDuration(渋滞なしの秒。traffic のときだけ), traffic, polyline(encoded) } か { error }
    */
   async function route(body) {
     loadConfig();
@@ -186,21 +188,26 @@ export function createGmaps(dataDir) {
     if (routesOverLimit())
       return [429, { error: `Google への問い合わせが上限(1日 ${config.routesDailyLimit} 回・1か月 ${config.routesMonthlyLimit} 回)に達しました` }];
     const loc = (p) => ({ location: { latLng: { latitude: p.lat, longitude: p.lon } } });
+    const traffic = body?.traffic === true;
+    // 出発日時は先のものだけ渡す(過去を渡すとエラーになる。渡さなければ今)
+    const dep = traffic && typeof body?.departureTime === "string" ? Date.parse(body.departureTime) : NaN;
+    const departureTime = Number.isFinite(dep) && dep > Date.now() + 60_000 ? new Date(dep).toISOString() : undefined;
     countRoute();
     const res = await fetch(ROUTES_API, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": config.key,
-        "X-Goog-FieldMask": "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline",
+        "X-Goog-FieldMask": `routes.distanceMeters,routes.duration,${traffic ? "routes.staticDuration," : ""}routes.polyline.encodedPolyline`,
       },
       body: JSON.stringify({
         origin: loc(origin),
         destination: loc(dest),
         intermediates: ways.map(loc),
         travelMode: "DRIVE",
-        // 渋滞を見ると高い料金(Pro)になる。道の選び方を見たいだけなので見ない
-        routingPreference: "TRAFFIC_UNAWARE",
+        // 渋滞を見ると高い料金(Pro)になる。道の選び方を見たいだけのときは見ない
+        routingPreference: traffic ? "TRAFFIC_AWARE" : "TRAFFIC_UNAWARE",
+        ...(departureTime ? { departureTime } : {}),
         polylineQuality: "HIGH_QUALITY",
         languageCode: "ja",
         regionCode: "JP",
@@ -214,7 +221,16 @@ export function createGmaps(dataDir) {
     }
     const r = JSON.parse(text).routes?.[0];
     if (!r) return [200, { error: "Google が道を見つけられませんでした" }];
-    return [200, { distance: Number(r.distanceMeters ?? 0), duration: parseInt(String(r.duration ?? "0"), 10) || 0, polyline: r.polyline?.encodedPolyline ?? "" }];
+    const sec = (v) => parseInt(String(v ?? "0"), 10) || 0;
+    return [
+      200,
+      {
+        distance: Number(r.distanceMeters ?? 0),
+        duration: sec(r.duration),
+        ...(traffic ? { staticDuration: sec(r.staticDuration), traffic: true } : {}),
+        polyline: r.polyline?.encodedPolyline ?? "",
+      },
+    ];
   }
 
   /** /api/gmaps/tile/<type>/<z>/<x>/<y> */

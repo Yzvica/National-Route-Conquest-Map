@@ -522,7 +522,7 @@ function stopWorker() {
 
 function startWorker() {
   const w = new Worker(JUDGE_WORKER, {
-    workerData: { dataDir: JUDGE_DATA, logsDir: LOGS },
+    workerData: { dataDir: JUDGE_DATA, logsDir: LOGS, speedsDir: SPEEDS_DIR },
     ...(JUDGE_MAX_MB > 0 ? { resourceLimits: { maxOldGenerationSizeMb: JUDGE_MAX_MB } } : {}),
   });
   worker = w;
@@ -536,7 +536,7 @@ function startWorker() {
       if (!p) return;
       waiting.delete(m.seq);
       if (m.error) p.ng(new Error(m.error));
-      else p.ok(m.result ?? m.fill);
+      else p.ok(m.result ?? m.fill ?? m.speeds);
     });
     const fail = (e) => {
       if (worker === w) {
@@ -1270,7 +1270,87 @@ async function rejudgeAll() {
     run.finishedAt = new Date().toISOString();
     judge.running = null;
     judge.last = run;
+    queueSpeeds();
   }
+}
+
+// ---- ナビの所要時間に使う、自分のログの区間ごとの速さ(src/travelTime.ts) ----
+// ログ 1 本ごとに data/seg-speeds/<ログ>.json(worker が書く)、まとめを data/seg-speeds.json に置く
+const SPEEDS_DIR = join(dirname(RECORD), "seg-speeds");
+const SPEED_PROFILE = join(dirname(RECORD), "seg-speeds.json");
+const speedFileOf = (id) => join(SPEEDS_DIR, `${id.replace(/\.gz$/, "")}.json`);
+const speedState = { running: false, queued: false, last: null };
+
+function askWorker(msg) {
+  clearTimeout(idleTimer);
+  if (!worker) startWorker();
+  return workerReady.then(() => {
+    const n = ++seq;
+    return afterJob(
+      new Promise((ok, ng) => {
+        waiting.set(n, { ok, ng });
+        worker.postMessage({ seq: n, ...msg });
+      }),
+    );
+  });
+}
+
+/** まとめを作ったときのログの数(まとめがなければ -1) */
+function savedSpeedFiles() {
+  try {
+    return JSON.parse(readFileSync(SPEED_PROFILE, "utf8")).files ?? -1;
+  } catch {
+    return -1;
+  }
+}
+
+/** まだ速さを数えていないログ */
+export function logsWithoutSpeeds() {
+  if (!existsSync(LOGS)) return [];
+  return logFiles().filter((id) => !existsSync(speedFileOf(id)));
+}
+
+/** 速さを数えていないログを数えて、まとめを作り直す(数えたログがあったか、まとめがないときだけ) */
+async function speedPass() {
+  speedState.queued = false;
+  if (!existsSync(LOGS)) return;
+  const todo = logsWithoutSpeeds();
+  const files = logFiles();
+  if (!todo.length && savedSpeedFiles() === files.length) return;
+  speedState.running = true;
+  const run = { done: 0, total: todo.length, failed: 0, startedAt: new Date().toISOString() };
+  try {
+    for (const id of todo) {
+      try {
+        await askWorker({ speedLog: id });
+      } catch (e) {
+        run.failed++;
+        // 読めないログで毎回やり直さないよう、空の結果を置く
+        try {
+          mkdirSync(SPEEDS_DIR, { recursive: true });
+          writeFileSync(speedFileOf(id), JSON.stringify({ v: 1, at: new Date().toISOString(), error: e.message, speeds: {} }));
+        } catch {}
+      }
+      run.done++;
+    }
+    const ids = logFiles();
+    const profile = await askWorker({ speedAggregate: ids });
+    writeFileSync(SPEED_PROFILE + ".part", JSON.stringify({ ...profile, files: ids.length }));
+    renameSync(SPEED_PROFILE + ".part", SPEED_PROFILE);
+  } catch (e) {
+    run.error = e.message;
+  } finally {
+    run.finishedAt = new Date().toISOString();
+    speedState.running = false;
+    speedState.last = run;
+  }
+}
+
+/** 速さの数え直しを、判定の順番待ちのあとに入れる */
+function queueSpeeds() {
+  if (!serverJudge() || speedState.queued) return;
+  speedState.queued = true;
+  void enqueue(speedPass);
 }
 
 /** 自動で送られてきて、まだ判定していないログを判定して記録に足す */
@@ -1306,6 +1386,7 @@ async function judgePending() {
     run.finishedAt = new Date().toISOString();
     judge.running = null;
     if (run.total > 0) judge.last = run;
+    if (run.total > 0) queueSpeeds();
   }
 }
 
@@ -1398,12 +1479,15 @@ export function saveCourse(body) {
   const fresh = ["some", "strong"].includes(body?.fresh) ? body.fresh : undefined;
   // 同じ道の行き帰りを避けるか(既定は避ける。避けないときだけ残す)
   const reuse = body?.avoidReuse === false ? { avoidReuse: false } : {};
-  const course = { name, points, mode, ...(fresh ? { fresh } : {}), ...reuse, extra, savedAt: new Date().toISOString() };
+  // 所要時間の出発日時(datetime-local の値)と休憩(src/naviView.ts の BREAKS)
+  const depart = typeof body?.depart === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(body.depart) ? { depart: body.depart } : {};
+  const breaks = ["b2h10", "b2h20", "b90m15"].includes(body?.breaks) ? { breaks: body.breaks } : {};
+  const course = { name, points, mode, ...(fresh ? { fresh } : {}), ...reuse, extra, ...depart, ...breaks, savedAt: new Date().toISOString() };
   // アプリの音声案内に渡すデータ(src/naviGuide.ts)。大きいのでコースとは別のファイルにする
   const guide = body?.guide;
   if (guide && guide.v === 1 && Array.isArray(guide.pts) && Array.isArray(guide.man) && guide.pts.length >= 4) {
     writeGuide(name, { ...guide, name, savedAt: course.savedAt });
-    course.guide = { length: Number(guide.length) || 0, maneuvers: guide.man.length };
+    course.guide = { length: Number(guide.length) || 0, maneuvers: guide.man.length, ...(Number(guide.total) > 0 ? { total: Math.round(Number(guide.total)) } : {}) };
   } else rmSync(guidePath(name), { force: true });
   list.unshift(course);
   writeCourses(list);
@@ -1462,6 +1546,11 @@ export function createApp() {
         }
         if (req.method === "DELETE") return json(res, 200, deleteCourse(url.searchParams.get("name") ?? ""));
         return json(res, 405, { error: "method not allowed" });
+      }
+      // 自分のログの区間ごとの速さのまとめ(ナビの所要時間。src/travelTime.ts の SpeedProfile)
+      if (url.pathname === "/api/navi/speeds") {
+        if (!existsSync(SPEED_PROFILE)) return json(res, 404, { error: "まだ速さを数えていません", running: speedState.running });
+        return sendFile(req, res, SPEED_PROFILE);
       }
       // コースの音声案内のデータ(iPhone アプリが受け取る)
       if (url.pathname === "/api/navi/guide") {
@@ -1828,6 +1917,10 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
       // 止まっている間に残っていた、まだ判定していないログ
       void enqueue(judgePending);
       if (rejudgeIfOutdated()) console.log(`判定のしかたが新しくなったので(版 ${JUDGE_REV})、保存したログをすべて判定し直します`);
+      // ナビの所要時間に使う、自分のログの速さ(まだ数えていないログだけ)
+      const noSpeed = logsWithoutSpeeds().length;
+      if (noSpeed) console.log(`ナビの所要時間のために、ログ ${noSpeed} 本の区間ごとの速さを数えます`);
+      queueSpeeds();
       if (hasRails()) {
         const trains = trainsToFill();
         if (trains.length) console.log(`線路に沿って補っていない電車の記録 ${trains.length} 本を補います`);

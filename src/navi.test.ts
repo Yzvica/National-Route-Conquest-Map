@@ -43,6 +43,11 @@ describe("planNavi", () => {
     expect(turn.lat - 38.0005).toBeLessThan(0.0115);
     // 最後は到着地
     expect(plan.waypoints[plan.waypoints.length - 1]).toMatchObject({ lon: 140.0574, lat: 38.09 });
+    // 所要時間のための辺の中身(区間とつなぎ)と、着く点
+    expect(plan.edgeKinds).toHaveLength(plan.path.length - 1);
+    expect(plan.edgeKinds.filter((e) => typeof e !== "string").length).toBeGreaterThan(plan.path.length / 2);
+    expect(plan.edgeKinds).toContain("link");
+    expect(plan.stops).toEqual([plan.path.length - 1]);
   });
 
   it("ほぼ平行に並ぶだけの別の道は、近くてもつながない(行き止まりの端はつなぐ)", () => {
