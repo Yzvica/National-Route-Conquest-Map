@@ -651,6 +651,9 @@ describe("ナビのコース(/api/navi/courses)と Google での確かめ(/api/g
       expect((await post({ name: "", points: pts })).status).toBe(400);
       await post({ name: "秋保", points: pts, mode: "pref" });
       await post({ name: "松島", points: pts, mode: "bad" });
+      // 「高速も使う」も保存できる(以前は国道だけに置き換わっていた)
+      expect((await (await post({ name: "高速", points: pts, mode: "exp" })).json())[0].mode).toBe("exp");
+      await fetch(`${base}?name=${encodeURIComponent("高速")}`, { method: "DELETE" });
       let list = await (await post({ name: "秋保", points: [...pts, { lon: 140.6, lat: 38.2 }], mode: "free", extra: [{ lon: 140.8, lat: 38.25 }, { lon: "x" }] })).json();
       expect(list.map((c) => [c.name, c.mode, c.points.length])).toEqual([
         ["秋保", "free", 3],

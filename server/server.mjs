@@ -1444,7 +1444,7 @@ function json(res, status, body) {
 
 // ---- ナビのコース(data/navi-courses.json) ----
 const COURSES = join(dirname(RECORD), "navi-courses.json");
-const NAVI_MODES = ["kokudo", "pref", "free"];
+const NAVI_MODES = ["kokudo", "pref", "free", "exp"];
 
 export function loadCourses() {
   try {
