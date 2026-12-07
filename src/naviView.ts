@@ -4,7 +4,7 @@
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource } from "maplibre-gl";
 import { muteRoadClicks } from "./map";
-import { EXP_PREFIX, FREE_REF, FRESH_BONUS, RoadGraph, bboxOf, freshWeight, roadWeight, type FreshLevel, expBboxOf, isExpRef, linksText, planNavi, segmentsIn, type ExpresswayExtras, type NaviPlan, type NaviPoint } from "./navi";
+import { EXP_PREFIX, FREE_REF, FRESH_BONUS, RoadGraph, bboxOf, roadKey, type RoadInfo, freshWeight, roadWeight, type FreshLevel, expBboxOf, isExpRef, linksText, planNavi, segmentsIn, type ExpresswayExtras, type NaviPlan, type NaviPoint } from "./navi";
 import { buildGuide } from "./naviGuide";
 import { compareRoute, decodePolyline, fixPoint, originOf, type RouteCheck } from "./naviCheck";
 import { prefRouteLabel } from "./prefroads";
@@ -399,6 +399,60 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel): Promise<Ro
   return graph;
 }
 
+/** 一般道の実際の道のり(roadKey → 道。null は道が見つからなかった)。増えるたびに作り直す(RoadGraph.useRoads が別物かで見分ける) */
+let roads = new Map<string, RoadInfo | null>();
+/** 一般道の道のりを調べられなかったときの知らせ */
+let roadsNote = "";
+/** 経路サーバーにつながらない(この画面を開いている間は聞き直さない) */
+let roadsDown = false;
+/** 道のりを調べて作り直す回数の上限 */
+const ROAD_ROUNDS = 3;
+/** 計算の番号(待っている間に点が変わったら、古い計算の結果は捨てる) */
+let computeSeq = 0;
+
+/** 一般道の区間の道のりを、地図サーバー経由で OSRM に聞く(server/roads.mjs)。新しくわかったものがあれば true */
+async function fetchRoads(legs: { a: [number, number]; b: [number, number] }[]): Promise<boolean> {
+  if (roadsDown) return false;
+  const todo = legs.filter((l) => !roads.has(roadKey(l.a, l.b)));
+  if (!todo.length) return false;
+  const next = new Map(roads);
+  let added = false;
+  for (let i = 0; i < todo.length; i += 30) {
+    const part = todo.slice(i, i + 30);
+    try {
+      const res = await fetch(`${API}/navi/roads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pairs: part.map((l) => [l.a, l.b]) }),
+      });
+      if (!res.ok) {
+        // 古いサーバー(この機能がない)や、頼み方の誤り
+        if (res.status === 404 || res.status === 405) roadsDown = true;
+        roadsNote = `一般道の道のりを調べられませんでした(${res.status})`;
+        break;
+      }
+      const j = (await res.json()) as { routes: ({ dist: number; coords: [number, number][] } | null)[]; error?: string };
+      part.forEach((l, k) => {
+        const got = j.routes?.[k];
+        // 調べられなかったもの(混んでいた・上限)は覚えない(次に計算するときに聞き直す)
+        if (got) next.set(roadKey(l.a, l.b), { dist: got.dist, coords: got.coords });
+        else if (!j.error) next.set(roadKey(l.a, l.b), null);
+        if (got || !j.error) added = true;
+      });
+      if (j.error) {
+        roadsNote = j.error;
+        break;
+      }
+    } catch {
+      roadsDown = true;
+      roadsNote = "一般道の道のりを調べられませんでした(地図サーバーにつながりません)";
+      break;
+    }
+  }
+  if (added) roads = next;
+  return added;
+}
+
 async function compute() {
   if (!ctx || !naviOpen()) return;
   const data = ctx.kokudo();
@@ -425,7 +479,17 @@ async function compute() {
     const free = m === "free" || m === "exp";
     labels = points.map((p) => (free && graph.distanceTo(p) > 80 ? "一般道" : graph.routesNear(p).map(routeName).join(" / ")));
     // 未走行の道の長さは、優先しないときも数えて出す
-    const r = planNavi(graph, points, { perLink: perLink(), free, extra, fresh: freshOf(ctx.coverage()), avoidReuse: avoidReuse() });
+    const seq = ++computeSeq;
+    const opts = { perLink: perLink(), free, extra, fresh: freshOf(ctx.coverage()), avoidReuse: avoidReuse() };
+    let r = planNavi(graph, points, { ...opts, roads });
+    // 一般道(点線)の区間は、実際の道のりを調べて道筋を作り直す(道のりで遠回りとわかれば別の道になることがあるので、何回か)
+    roadsNote = "";
+    for (let round = 0; round < ROAD_ROUNDS && free && !("error" in r) && r.freeLegs.length; round++) {
+      if (!(await fetchRoads(r.freeLegs))) break;
+      if (seq !== computeSeq) return;
+      r = planNavi(graph, points, { ...opts, roads });
+    }
+    if (seq !== computeSeq) return;
     if ("error" in r) {
       plan = null;
       message = r.error;
@@ -521,7 +585,16 @@ function drawPlan(p: NaviPlan | null) {
     layout: { "line-cap": "round", "line-join": "round" },
     paint: { "line-color": "#ffab00", "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.5, 14, 3.5], "line-opacity": 0.95 },
   });
-  // 一般道(Google に任せる区間)は点線
+  // 一般道のうち、道のりを調べて実際の道の形にした所は細い実線(案内は Google マップ・アプリに任せる)
+  map.addLayer({
+    id: "navi-path-road",
+    type: "line",
+    source: "navi-path",
+    filter: ["==", ["get", "kind"], 3],
+    layout: { "line-cap": "round", "line-join": "round" },
+    paint: { "line-color": "#9c27b0", "line-width": ["interpolate", ["linear"], ["zoom"], 6, 2, 14, 5], "line-opacity": 0.7 },
+  });
+  // 一般道(Google に任せる区間)で、道のりがわからず直線の所は点線
   map.addLayer({
     id: "navi-path-free",
     type: "line",
@@ -573,15 +646,15 @@ function keepOnTop() {
   const map = ctx.map;
   const layers = map.getStyle()?.layers ?? [];
   if (!map.getLayer("navi-wp") || layers[layers.length - 1]?.id === "navi-wp") return;
-  for (const id of ["navi-path", "navi-path-free", "navi-path-exp", "navi-path-fresh", "navi-google", "navi-wp"]) map.moveLayer(id);
+  for (const id of ["navi-path", "navi-path-road", "navi-path-free", "navi-path-exp", "navi-path-fresh", "navi-google", "navi-wp"]) map.moveLayer(id);
 }
 
-/** 道筋を、データの道(kind 0)・一般道(1)・高速道路(2)の部分に分けた線。fresh はまだ通っていない道か */
+/** 道筋を、データの道(kind 0)・一般道の直線(1)・高速道路(2)・一般道の実際の道(3)の部分に分けた線。fresh はまだ通っていない道か */
 function pathFeatures(p: NaviPlan) {
   const inSpans = (spans: { from: number; to: number }[], i: number) => spans.some((f) => p.acc[i] >= f.from - 0.01 && p.acc[i + 1] <= f.to + 0.01);
   const out: { type: "Feature"; properties: { kind: number; fresh: number }; geometry: { type: "LineString"; coordinates: [number, number][] } }[] = [];
   for (let i = 0; i + 1 < p.path.length; i++) {
-    const kind = inSpans(p.freeSpans, i) ? 1 : inSpans(p.expSpans, i) ? 2 : 0;
+    const kind = inSpans(p.freeSpans, i) ? (inSpans(p.straightSpans ?? p.freeSpans, i) ? 1 : 3) : inSpans(p.expSpans, i) ? 2 : 0;
     const fresh = inSpans(p.freshSpans, i) ? 1 : 0;
     const last = out[out.length - 1];
     if (last && last.properties.kind === kind && last.properties.fresh === fresh) last.geometry.coordinates.push(p.path[i + 1]);
@@ -660,7 +733,8 @@ function render() {
   if (busy) result = `<p class="muted">道筋を計算中…</p>`;
   else if (message) result = `<p class="navi-error">${esc(message)}</p>`;
   else if (plan) {
-    const freeLen = plan.freeSpans.reduce((s, f) => s + f.to - f.from, 0);
+    const freeLen = (plan.straightSpans ?? plan.freeSpans).reduce((s, f) => s + f.to - f.from, 0);
+    const roadLen = plan.freeSpans.reduce((s, f) => s + f.to - f.from, 0) - freeLen;
     const expLen = plan.expSpans.reduce((s, f) => s + f.to - f.from, 0);
     const allChecked = checks.length === plan.links.length && checks.every((c) => c && "line" in c);
     const offCount = checks.reduce((s, c) => s + (c && "offs" in c ? c.offs.length : 0), 0);
@@ -671,7 +745,11 @@ function render() {
       `<br>まだ通っていない道 約${kmText(plan.freshLength)}km(${plan.length > 0 ? Math.round((plan.freshLength / plan.length) * 100) : 0}%)` +
       (plan.freshSpans.length ? `<span class="muted">・線の真ん中が橙の所</span>` : "") +
       (expLen > 0 ? `<br><span class="muted">緑は高速道路(約${kmText(expLen)}km。経由地は置かず、どの高速道路を通るかは Google マップに任せる)</span>` : "") +
+      (roadLen > 0.5
+        ? `<br><span class="muted">細い線は一般道(データにない道。約${kmText(roadLen)}km。道の形は OSRM の経路 © OpenStreetMap contributors、案内は Google マップに任せる)</span>`
+        : "") +
       (freeLen > 0 ? `<br><span class="muted">点線は一般道(Google マップに道を任せる。長さは直線で約${kmText(freeLen)}km)</span>` : "") +
+      (roadsNote ? `<br><span class="muted">${esc(roadsNote)}</span>` : "") +
       `</p>` +
       `<ol class="navi-links">` +
       plan.links
@@ -1029,7 +1107,7 @@ export function courseLines(p: NaviPlan): CardLine[] {
   const inSpans = (spans: { from: number; to: number }[], i: number) => spans.some((f) => p.acc[i] >= f.from - 0.01 && p.acc[i + 1] <= f.to + 0.01);
   const out: (CardLine & { key: string })[] = [];
   for (let i = 0; i + 1 < p.path.length; i++) {
-    const free = inSpans(p.freeSpans, i);
+    const free = inSpans(p.straightSpans ?? p.freeSpans, i);
     const color = free ? CARD_COLORS.road : inSpans(p.freshSpans, i) ? CARD_COLORS.fresh : inSpans(p.expSpans, i) ? CARD_COLORS.exp : CARD_COLORS.road;
     const key = `${color}|${free}`;
     const last = out[out.length - 1];
@@ -1047,7 +1125,7 @@ export function courseCardInfo(
   const sum = (spans: { from: number; to: number }[]) => spans.reduce((a, f) => a + f.to - f.from, 0);
   const km1 = (m: number) => (m / 1000).toFixed(1);
   const expLen = sum(p.expSpans);
-  const freeLen = sum(p.freeSpans);
+  const freeLen = sum(p.straightSpans ?? p.freeSpans);
   const refs = [...new Set(p.spans.filter((sp) => sp.to - sp.from >= 300).map((sp) => sp.ref))];
   const kokudo = refs.filter((r) => r !== FREE_REF && !isExpRef(r) && !r.includes("-")).sort((a, b) => Number(a) - Number(b));
   const pref = refs.filter((r) => !isExpRef(r) && r.includes("-"));

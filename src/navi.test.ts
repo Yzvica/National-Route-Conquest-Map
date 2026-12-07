@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXP_PREFIX, FREE_REF, FRESH_BONUS, PREF_WEIGHT, RoadGraph, freshWeight, roadWeight, compareRef, dist, googleMapsUrl, linksText, planNavi, segmentsIn, type NaviPlan } from "./navi";
+import { EXP_PREFIX, FREE_REF, FRESH_BONUS, PREF_WEIGHT, RoadGraph, freshWeight, roadKey, type RoadInfo, roadWeight, compareRef, dist, googleMapsUrl, linksText, planNavi, segmentsIn, type NaviPlan } from "./navi";
 import type { LonLat, Segment } from "./types";
 
 // 緯度38度付近で、経度 0.001 度 ≒ 88m、緯度 0.001 度 ≒ 111m
@@ -207,6 +207,75 @@ describe("都道府県道と一般道", () => {
     expect(far.routes[far.routes.length - 1]).toBe(FREE_REF);
   });
 
+  it("一般道の道のりがわかれば、その道の形にして点線にしない(わからない所は freeLegs に出す)", () => {
+    const a = straight("a", ["1"], [140.0, 38.0], [140.057, 38.0]);
+    const b = straight("b", ["4-30"], [140.074, 38.0], [140.131, 38.0], { cats: ["general"] });
+    const pts = [{ lon: 140.0, lat: 38.0 }, { lon: 140.131, lat: 38.0 }];
+    const g = new RoadGraph([...a, ...b], { free: true });
+    const first = ok(planNavi(g, pts, { free: true }));
+    expect(first.straightSpans.length).toBe(1);
+    expect(first.freeLegs.length).toBe(1);
+    expect(first.edgeKinds).toContain("free");
+    const { a: la, b: lb } = first.freeLegs[0];
+    // 北へ少しふくらむ道(道に寄せた端は、出る点・入る点と少しずれている)
+    const coords: LonLat[] = [[la[0] + 0.0001, la[1]], [140.0655, 38.006], [lb[0] - 0.0001, lb[1]]];
+    const roads = new Map<string, RoadInfo | null>([[roadKey(la, lb), { dist: 2000, coords }]]);
+    const plan = ok(planNavi(g, pts, { free: true, roads }));
+    expect(plan.freeLegs.length).toBe(0);
+    expect(plan.straightSpans.length).toBe(0);
+    expect(plan.freeSpans.length).toBe(1);
+    expect(plan.path).toContainEqual([140.0655, 38.006]);
+    expect(plan.length).toBeGreaterThan(first.length + 100);
+    expect(plan.edgeKinds).toContain("road");
+    expect(plan.edgeKinds).not.toContain("free");
+    expect(plan.routes).toEqual(["1", FREE_REF, "4-30"]);
+    // 道のりを渡さなければ元の直線に戻る。道筋の間だけ足した点は消えている
+    const size = g.size;
+    expect(ok(planNavi(g, pts, { free: true })).straightSpans.length).toBe(1);
+    expect(g.size).toBe(size);
+    // 調べたが道がなかった(null)所は、直線のままで freeLegs にも出さない
+    const none = ok(planNavi(g, pts, { free: true, roads: new Map([[roadKey(la, lb), null]]) }));
+    expect(none.straightSpans.length).toBe(1);
+    expect(none.freeLegs.length).toBe(0);
+  });
+
+  it("一般道の道のりが遠回りとわかれば、データの道を通る", () => {
+    // 1号の終わりと県道の始まりは 1.5km 離れていて、1号の途中から北へ回る国道2号(約6.6km)でもつながる
+    const a = straight("a", ["1"], [140.0, 38.0], [140.057, 38.0]);
+    const b = straight("b", ["4-30"], [140.074, 38.0], [140.131, 38.0], { cats: ["general"] });
+    const r2 = [
+      ...straight("n1", ["2"], [140.05, 38.0], [140.05, 38.02]),
+      ...straight("n2", ["2"], [140.05, 38.02], [140.074, 38.02]),
+      ...straight("n3", ["2"], [140.074, 38.02], [140.074, 38.0]),
+    ];
+    const pts = [{ lon: 140.0, lat: 38.0 }, { lon: 140.131, lat: 38.0 }];
+    const g = new RoadGraph([...a, ...b, ...r2], { free: true });
+    const first = ok(planNavi(g, pts, { free: true }));
+    expect(first.routes).toEqual(["1", FREE_REF, "4-30"]);
+    // 実際の道のりは 8km(川を渡る橋がない、など)
+    // 画面と同じく、新しく出た一般道を調べて作り直すのを繰り返す(どの一般道も 8km かかるとする)
+    let roads = new Map<string, RoadInfo | null>();
+    let plan = first;
+    for (let round = 0; round < 5 && plan.freeLegs.length; round++) {
+      roads = new Map([...roads, ...plan.freeLegs.map((l): [string, RoadInfo] => [roadKey(l.a, l.b), { dist: 8000, coords: [l.a, l.b] }])]);
+      plan = ok(planNavi(g, pts, { free: true, roads }));
+    }
+    expect(plan.routes).toEqual(["1", "2", "4-30"]);
+    expect(plan.freeSpans.length).toBe(0);
+  });
+
+  it("都道府県道どうしの数十 m の切れ目は、遠くへ直線で飛ぶより先に使う", () => {
+    // 県道 A の行き止まり(140.0, 38.0)から、県道 B の端まで 70m(真北)。B は北東へ 2km 進んでから東へ戻る。
+    // 目的地は A の行き止まりから北へ 1.8km の県道 C の上。C には B の先がつながる
+    const A = straight("A", ["4-1"], [139.99, 38.0], [140.0, 38.0], { cats: ["general"] });
+    const B = [...straight("B1", ["4-2"], [140.0, 38.00063], [140.0, 38.016], { cats: ["general"] })];
+    const C = straight("C", ["4-3"], [140.0, 38.016], [140.01, 38.016], { cats: ["general"] });
+    const g = new RoadGraph([...A, ...B, ...C], { free: true });
+    const plan = ok(planNavi(g, [{ lon: 139.99, lat: 38.0 }, { lon: 140.01, lat: 38.016 }], { free: true }));
+    // 70m の切れ目だけ一般道で、あとはデータの道
+    expect(plan.freeSpans.reduce((s, f) => s + f.to - f.from, 0)).toBeLessThan(100);
+  });
+
   it("extra の点のそばに経由地を足す", () => {
     const g = new RoadGraph(straight("s", ["4"], [140.0, 38.0], [140.2, 38.0]));
     const pts = [{ lon: 140.0, lat: 38.0 }, { lon: 140.2, lat: 38.0 }];
@@ -259,6 +328,20 @@ describe("高速も使う", () => {
     expect(ok(planNavi(g, [from, { lon: 140.1, lat: 38.0 }], { free: true })).expSpans.length).toBe(0);
     const north = ok(planNavi(g, [from, { lon: 140.2, lat: 38.05 }], { free: true }));
     expect(north.routes).toEqual(["1", "3"]);
+  });
+
+  it("下の道と点を共有するランプから乗るときも、乗る分の上乗せがある(降りて折り返して乗り直さない)", () => {
+    // 入口のランプは国道1号の点(140.0, 38.0)から始まり、出口は 1号の点(140.0 + 0.4×9/35)で終わる
+    const exitAt = 140.0 + (0.4 * 9) / 35;
+    const shared = {
+      ramps: [
+        { k: "in" as const, c: [[140.0, 38.0], [140.01, 38.01], [140.02, 38.02]] as LonLat[] },
+        { k: "out" as const, c: [[140.09, 38.02], [exitAt, 38.01], [exitAt, 38.0]] as LonLat[] },
+      ],
+    };
+    const g = new RoadGraph(segs, { free: true, expressway: shared });
+    // 9km 先へは、点を共有していても高速道路に乗らない(乗るときの上乗せが付く)
+    expect(ok(planNavi(g, [from, { lon: exitAt, lat: 38.0 }], { free: true })).expSpans.length).toBe(0);
   });
 
   it("選んだ点は高速道路の上には置かない(下の道に付ける)", () => {

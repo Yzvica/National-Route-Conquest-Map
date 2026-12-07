@@ -51,8 +51,12 @@ export interface NaviPlan {
   links: NaviLink[];
   /** 道筋の各点の、最初からの距離(m) */
   acc: number[];
-  /** 一般道(Google に任せる)の区間(道筋の最初からの距離 m)。長さは直線で数えている */
+  /** 一般道(Google に任せる)の区間(道筋の最初からの距離 m)。道のり(NaviOptions.roads)がわからない所は直線で数えている */
   freeSpans: { from: number; to: number }[];
+  /** 一般道の区間のうち、道のりがわからず直線のままの所(点線で描く) */
+  straightSpans: { from: number; to: number }[];
+  /** 直線のままの一般道の、両端の点(出る点 → 入る点)。道のりを調べるのに使う(roadKey) */
+  freeLegs: { a: LonLat; b: LonLat }[];
   /** 高速道路(ランプを含む。Google に任せる)の区間(道筋の最初からの距離 m) */
   expSpans: { from: number; to: number }[];
   /** 通る道とその区間(道筋の最初からの距離 m。アプリの音声案内で道の変わり目に使う) */
@@ -89,7 +93,23 @@ export interface NaviOptions {
    * 通った道は、未走行の優遇をなくしたうえで REUSE_FACTOR 倍の長さとみなす
    */
   avoidReuse?: boolean;
+  /**
+   * 一般道の実際の道のり(roadKey(出る点, 入る点) → 道。null は調べられなかった)。
+   * わかっている一般道は、重みを道のりで決め、道筋もその道の形にする(直線の点線にしない)
+   */
+  roads?: Map<string, RoadInfo | null>;
 }
+
+/** 一般道の実際の道のり(サーバーが OSRM などで調べたもの) */
+export interface RoadInfo {
+  /** 道のり(m) */
+  dist: number;
+  /** 道の形(出る点から入る点まで。両端はつながっていなくてもよい) */
+  coords: LonLat[];
+}
+
+/** 一般道の辺の印(出る点 → 入る点。向きがある) */
+export const roadKey = (a: LonLat, b: LonLat) => `${a[0].toFixed(5)},${a[1].toFixed(5)}>${b[0].toFixed(5)},${b[1].toFixed(5)}`;
 
 /** 前の区間で通った道を、この倍の長さとみなす(avoidReuse) */
 export const REUSE_FACTOR = 2;
@@ -199,6 +219,23 @@ const FREE_RADIUS = 2500;
 /** 一般道の重み: 直線距離のこの倍 + FREE_COST。実際の道は直線の1.3倍くらいなので、都道府県道よりさらに避ける */
 const FREE_FACTOR = 2.5;
 const FREE_COST = 500;
+/**
+ * 短い一般道の上乗せ(FREE_COST の代わりの下限)。都道府県道どうしの交差点がデータでは数十 m 離れていることがあり
+ * (65m 離れていた例がある)、満額だとそこを通らずに 2km 近い一般道(直線)で飛ぶほうが安くなりやすい
+ * (2026-12-07)。近くの道との「つなぎ」(LINK_COST)より安くはしない
+ */
+const FREE_COST_SHORT = 400;
+/** 一般道の上乗せを満額にする長さ(m) */
+const FREE_COST_LEN = 300;
+const freeExtra = (d: number) => Math.max(FREE_COST_SHORT, FREE_COST * Math.min(1, d / FREE_COST_LEN));
+/** 一般道の重み(直線の長さ d m から) */
+const freeCost = (d: number) => d * FREE_FACTOR + freeExtra(d);
+/**
+ * 一般道の実際の道のり(OSRM などで調べたもの)がわかっているときの重み: 道のりのこの倍 + 上乗せ。
+ * 直線の重み(FREE_FACTOR)は道のりが直線の1.3倍くらいと見込んだもの。実際の道のりなら、都道府県道(一般 1.5)より少し避ける程度
+ */
+const ROAD_FACTOR = 1.8;
+const roadCost = (d: number) => d * ROAD_FACTOR + freeExtra(d);
 /** 選んだ点がデータの道からこれより離れていたら、一般道の上の点とみなす(一般道も使うとき) */
 const OFF_ROAD = 80;
 /** 辺の区間の番号: 近くの別の道とのつなぎ / 一般道 */
@@ -268,6 +305,9 @@ export class RoadGraph {
   private readonly nodeDeg: number[] = [];
   /** 一時的に足した点・辺(planNavi の間だけ。終わったら戻す) */
   private tempEdges: number[] = [];
+  /** 一般道の辺(一時的なものを除く): [出る点, 辺, 上乗せ]。道のりがわかったら重みを付け直す */
+  private readonly freeEdges: [number, Edge, number][] = [];
+  private roads: Map<string, RoadInfo | null> | undefined;
   private baseSize = 0;
   /** 区間ごとの重み(weight)と、道の種類だけの重み(baseWeight) */
   readonly segWeight: number[] = [];
@@ -301,8 +341,21 @@ export class RoadGraph {
       this.linkNearby(END_LINK_DIST, true);
       this.addLinks(opts.topology.links);
     } else this.linkNearby(LINK_DIST, false);
+    if (opts.expressway) this.chargeSharedEntries();
     if (opts.free) this.linkEnds();
     this.baseSize = this.size;
+  }
+
+  /**
+   * 下の道と点を共有しているランプ(交わる所が点を共有しているデータでは、ランプの端が下の道の点になる)から
+   * 高速道路へ入る辺にも、乗るときの上乗せ(EXP_ENTER_COST)を付ける。付けないと、高速道路をいったん降りて
+   * 下の道で折り返し、反対向きに乗り直すのがほぼ只になる(2026-12-07 首都高の霞が関出口→霞が関入口で U ターン)
+   */
+  private chargeSharedEntries() {
+    this.adj.forEach((es, a) => {
+      if (this.expNode[a]) return;
+      for (const e of es) if ((e.seg === SEG_RAMP || e.seg >= 0) && this.expNode[e.to]) e.w += EXP_ENTER_COST;
+    });
   }
 
   /** 点の列を STEP ごとに細かく切って点を作り、隣どうしを edge(a, b, 長さ) でつなぐ */
@@ -508,10 +561,48 @@ export class RoadGraph {
   }
 
   private addFree(a: number, b: number, temp: boolean) {
-    const w = dist(this.pos(a), this.pos(b)) * FREE_FACTOR + FREE_COST;
-    this.adj[a].push({ to: b, w, seg: SEG_FREE });
-    this.adj[b].push({ to: a, w, seg: SEG_FREE });
-    if (temp) this.tempEdges.push(a, b);
+    this.pushFree(a, b, 0, temp);
+    this.pushFree(b, a, 0, temp);
+  }
+
+  /** a から b への一般道の辺を足す。extra は上乗せ(高速道路に乗るとき)。道のりがわかっていれば(useRoads)それで重みを決める */
+  private pushFree(a: number, b: number, extra: number, temp: boolean) {
+    const e: Edge = { to: b, w: this.freeWeight(a, b) + extra, seg: SEG_FREE };
+    this.adj[a].push(e);
+    if (temp) this.tempEdges.push(a);
+    else this.freeEdges.push([a, e, extra]);
+  }
+
+  private freeWeight(a: number, b: number): number {
+    const road = this.roads?.get(roadKey(this.pos(a), this.pos(b)));
+    return road ? roadCost(road.dist) : freeCost(dist(this.pos(a), this.pos(b)));
+  }
+
+  /**
+   * 一般道の実際の道のり(roadKey → 道)を使う。わかっている一般道の辺は、直線ではなく道のりで重みを決める。
+   * undefined を渡すと直線に戻す
+   */
+  useRoads(roads: Map<string, RoadInfo | null> | undefined) {
+    if (roads === this.roads) return;
+    this.roads = roads;
+    for (const [a, e, extra] of this.freeEdges) e.w = this.freeWeight(a, e.to) + extra;
+  }
+
+  /** 道筋の間だけの点(一般道の道のりの途中の点)を足す */
+  addTempPoint(p: LonLat): number {
+    const i = this.lon.length;
+    this.lon.push(p[0]);
+    this.lat.push(p[1]);
+    this.adj.push([]);
+    this.nodeRoutes.push(new Set());
+    this.expNode.push(false);
+    this.segNode.push(false);
+    return i;
+  }
+
+  /** 一般道の道のり(roadKey → 道。null は調べられなかった) */
+  get roadInfo(): Map<string, RoadInfo | null> | undefined {
+    return this.roads;
   }
 
   /** 点のまわり radius m 以内の点を、道(路線の組み合わせ)とつながりのかたまりごとに、近い順に max 個 */
@@ -593,9 +684,8 @@ export class RoadGraph {
     // 下の道のデータにない道へ出入りする IC は、一方通行の一般道で近くの道につなぐ
     for (const [i, dir] of this.pendingFree) {
       for (const j of this.nearbyGroups(this.pos(i), FREE_RADIUS, 3, (j) => this.expNode[j] || !this.segNode[j])) {
-        const w = dist(this.pos(i), this.pos(j)) * FREE_FACTOR + FREE_COST;
-        if (dir) this.adj[j].push({ to: i, w: w + EXP_ENTER_COST, seg: SEG_FREE });
-        else this.adj[i].push({ to: j, w, seg: SEG_FREE });
+        if (dir) this.pushFree(j, i, EXP_ENTER_COST, false);
+        else this.pushFree(i, j, 0, false);
       }
     }
   }
@@ -851,6 +941,44 @@ class Heap {
   }
 }
 
+/**
+ * 道筋のうち、道のりがわかっている一般道の辺を、その道の形の点の列に置き換える(点は道筋を作る間だけ足す)。
+ * わからない辺は legs に両端を足し、straight に入れる
+ */
+function expandRoads(graph: RoadGraph, r: { nodes: number[]; edges: Edge[] }, legs: { a: LonLat; b: LonLat }[], straight: Set<Edge>) {
+  if (!r.edges.some((e) => e.seg === SEG_FREE)) return r;
+  const roads = graph.roadInfo;
+  const nodes = [r.nodes[0]];
+  const edges: Edge[] = [];
+  r.edges.forEach((e, k) => {
+    const a = r.nodes[k];
+    if (e.seg === SEG_FREE) {
+      const pa = graph.pos(a);
+      const pb = graph.pos(e.to);
+      const road = roads?.get(roadKey(pa, pb));
+      if (road) {
+        // 道の形の両端は、道に寄せた点(出る点・入る点とずれている)。出る点・入る点とほぼ同じ点は除く
+        let prev = pa;
+        for (const q of road.coords) {
+          if (dist(prev, q) < 1 || dist(q, pb) < 1) continue;
+          const t = graph.addTempPoint(q);
+          edges.push({ to: t, w: 0, seg: SEG_FREE });
+          nodes.push(t);
+          prev = q;
+        }
+        edges.push({ to: e.to, w: 0, seg: SEG_FREE });
+        nodes.push(e.to);
+        return;
+      }
+      if (road === undefined) legs.push({ a: pa, b: pb });
+      straight.add(e);
+    }
+    edges.push(e);
+    nodes.push(e.to);
+  });
+  return { nodes, edges };
+}
+
 /** 点の並びを、国道(と都道府県道・一般道)でつないだ道筋にして経由地とリンクを作る */
 export function planNavi(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions = {}): NaviResult {
   if (points.length < 2) return { error: "出発と到着の2か所以上を選んでください" };
@@ -863,6 +991,7 @@ export function planNavi(graph: RoadGraph, points: NaviPoint[], opts: NaviOption
 
 function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): NaviResult {
   const free = !!opts.free;
+  graph.useRoads(opts.roads);
   const perLink = Math.max(1, Math.min(9, opts.perLink ?? 9));
   const ratio = opts.ratio ?? 1.15;
   const maxGap = opts.maxGap ?? 7000;
@@ -878,6 +1007,9 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
   const snap = (p: NaviPoint): number[] => (free && graph.distanceTo(p) > OFF_ROAD ? [graph.addOffRoad(p)] : graph.nearest(p));
   // 前の区間で通った道(上下線の相手も)。後の区間では遠回りとみなす
   const used = new Set<number>();
+  // 道のりがわからず直線のままの一般道
+  const freeLegs: { a: LonLat; b: LonLat }[] = [];
+  const straight = new Set<Edge>();
   const reuse = opts.avoidReuse
     ? (seg: number) => (used.has(seg) ? (graph.segBase[seg] * REUSE_FACTOR) / graph.segWeight[seg] : 1)
     : undefined;
@@ -893,6 +1025,7 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
       r = graph.shortest(from, to, reuse);
     }
     if (!r) return { error: `${i}番目から${i + 1}番目の点まで、データの道だけではつながりませんでした(上下線の向きや、データの切れ目のため。「一般道も使う」にするとつなげます)`, leg: i };
+    r = expandRoads(graph, r, freeLegs, straight);
     if (nodes.length) r.nodes.shift();
     else nodes.push(r.nodes.shift()!);
     nodes.push(...r.nodes);
@@ -936,6 +1069,7 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
     return out;
   };
   const freeSpans = spansOf((e) => e.seg === SEG_FREE);
+  const straightSpans = spansOf((e) => straight.has(e));
   const expSpans = spansOf(expEdge);
   const rampSpans = spansOf((e) => e.seg === SEG_RAMP);
   // まだ通っていない道(区間ごとの割合は一度だけ数える)
@@ -1114,9 +1248,9 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
     links.push({ url: googleMapsUrl(ways, dest), from: prevAt, to: dest.at, routes: rs, waypoints: ways, dest });
     prevAt = dest.at;
   }
-  const edgeKinds: EdgeKind[] = edges.map((e) => (e.seg >= 0 ? graph.segments[e.seg] : e.seg === SEG_FREE ? "free" : e.seg === SEG_RAMP ? "ramp" : "link"));
+  const edgeKinds: EdgeKind[] = edges.map((e) => (e.seg >= 0 ? graph.segments[e.seg] : e.seg === SEG_FREE ? (straight.has(e) ? "free" : "road") : e.seg === SEG_RAMP ? "ramp" : "link"));
   const stops = [...picked, end];
-  return { path: pos, length: acc[end], waypoints, routes: spans.map((sp) => sp.ref), links, acc, freeSpans, expSpans, spans, junctions: graph.junctionsOf(nodes), rampSpans, freshSpans, freshLength, edgeKinds, stops };
+  return { path: pos, length: acc[end], waypoints, routes: spans.map((sp) => sp.ref), links, acc, freeSpans, straightSpans, freeLegs, expSpans, spans, junctions: graph.junctionsOf(nodes), rampSpans, freshSpans, freshLength, edgeKinds, stops };
 }
 
 const round5 = (v: number) => Math.round(v * 1e5) / 1e5;

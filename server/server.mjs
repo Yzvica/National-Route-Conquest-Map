@@ -11,6 +11,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { listTrips, loadTripEval } from "./trips.mjs";
 import { fetchWeather, parseLocationCsv } from "./weather.mjs";
 import { createGmaps } from "./gmaps.mjs";
+import { createRoads } from "./roads.mjs";
 import { collectHealth, renderHealthHtml } from "./health.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -1520,6 +1521,7 @@ export function loadGuide(name) {
 
 export function createApp() {
   const gmaps = createGmaps(dirname(RECORD));
+  const roads = createRoads(dirname(RECORD));
   return createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -1535,6 +1537,19 @@ export function createApp() {
           return json(res, 400, { error: "bad json" });
         }
         const [code, out] = await gmaps.route(body);
+        return json(res, code, out);
+      }
+      // ナビ・コースの一般道の区間を実際の道でつなぐ(OSRM。server/roads.mjs)
+      if (url.pathname === "/api/navi/roads") {
+        if (req.method === "GET") return json(res, 200, roads.status());
+        if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+        let body;
+        try {
+          body = JSON.parse(await readBody(req));
+        } catch {
+          return json(res, 400, { error: "bad json" });
+        }
+        const [code, out] = await roads.route(body);
         return json(res, code, out);
       }
       // ナビのコース(名前を付けて保存した点の並び)
