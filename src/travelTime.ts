@@ -24,6 +24,8 @@ export const DEFAULT_BAND_FACTOR = {
 };
 /** 一般道(Google に任せる点線の区間)の速さ。長さを直線で数えているので、道のりの分だけ遅くしてある */
 export const FREE_KMH = 20;
+/** 一般道のうち、道のりを調べてその道の形にした区間の速さ(長さが道のりなので、直線の FREE_KMH ×1.3) */
+export const ROAD_KMH = 26;
 /** 高速道路のランプ・JCT */
 export const RAMP_KMH = 40;
 /** データの道どうしの短いつなぎ */
@@ -253,11 +255,12 @@ export function aggregateSpeeds(logs: Record<string, SegSpeed>[], now = new Date
 // ---- 道筋の所要時間 ----
 
 /** 道筋の辺の中身: データの区間 / 一般道 / ランプ / つなぎ */
-export type EdgeKind = Segment | "free" | "ramp" | "link";
+export type EdgeKind = Segment | "free" | "road" | "ramp" | "link";
 
 /** その辺を走る速さ(km/h)。profile がなければ道の種類と時間帯だけで決める */
 export function edgeKmh(e: EdgeKind, band: Band, profile?: SpeedProfile | null): number {
   if (e === "free") return FREE_KMH * defaultFactor(3, band);
+  if (e === "road") return ROAD_KMH * defaultFactor(3, band);
   if (e === "ramp") return RAMP_KMH;
   if (e === "link") return LINK_KMH;
   const c = roadClass(e);

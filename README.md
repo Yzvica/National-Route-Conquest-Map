@@ -204,6 +204,10 @@ powershell -ExecutionPolicy Bypass -File scripts\install-autostart.ps1
 
 - 国道タブの「🧭 ナビ・コース」で、地図を押して出発 → 通りたい道 → 到着 の順に点を置くと、道筋を作って Google マップのナビ用リンク(経由地 9 個ずつ)にします。
 - **道の選び方**: 「国道だけ」/「国道 → 都道府県道」(都道府県道は主要地方道 1.25 倍・一般県道 1.5 倍の長さとみなして国道を優先)/「国道 → 都道府県道 → 一般道」(データの道の切れ目どうしや、道から 80m 以上離れた点を、Google マップに道を任せる区間=点線でつなぐ)。都道府県道を使うときは、範囲にかかる都道府県のファイルを読みます。
+- **一般道の区間を実際の道でつなぐ**: 一般道(データにない道)の区間は、MiniPC が OSRM(OpenStreetMap の道。既定は FOSSGIS の公開サーバー `routing.openstreetmap.de` の車)に道のりと道の形を問い合わせ、点線の代わりに細い線で描きます。道のりで遠回りとわかった一般道は避けて、道筋を作り直します(最大3回)。調べられなかった所は今までどおり点線(直線)です。案内(Google マップのリンク・アプリ)はこれまでどおり Google・Apple に任せます。
+  - 公開サーバーの決まり(1秒に1回まで・大量に使わない)を守るため、1本ずつ1.1秒あけて問い合わせ、結果は `data\road-routes.json` に覚えて同じ区間は聞き直しません。1日の上限は既定 300 回。
+  - `data\road-routing.json` で変えられます(なくてもよい): `{ "url": "https://routing.openstreetmap.de/routed-car", "dailyLimit": 300, "disabled": false }`。回数は `/api/navi/roads` で見られます。
+  - Google の Routes API は、Google の地図以外の上に経路を描くこと・経路を保存することが規約で禁止なので、この用途には使いません。
 - **Google で確かめる**: 各リンクを MiniPC 経由で Google の Routes API(Compute Routes)に問い合わせ、Google が引く道(灰色)と、道筋から外れる所(赤)を出します。「外れた所に経由地を足す」で外れた区間の真ん中に経由地を足して作り直せます(一般道の区間で外れるのは数えません)。
   - Google Cloud で **Routes API** を有効にし、キーの「API の制限」に Routes API も足してください。
   - 経由地 10 個までで問い合わせます(所要時間のために渋滞予測も見る。Pro の料金区分・無料枠は月 5,000 回)。`data\google-maps.json` の `routesDailyLimit`(既定 100)・`routesMonthlyLimit`(既定 3000)を超えると問い合わせません。回数は `/api/gmaps/status` と保守ページで見られます。
