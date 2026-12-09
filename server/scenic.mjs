@@ -21,14 +21,14 @@ export const KIND_INFO = {
   volcano: { label: "山", height: 0, maxKm: 150, minAngle: 0.1 },
   castle: { label: "城", height: 25, maxKm: 15, minAngle: 0.15 },
   pagoda: { label: "塔", height: 30, maxKm: 15, minAngle: 0.15 },
-  temple: { label: "寺", height: 15, maxKm: 4, minAngle: 0.2 },
-  shrine: { label: "神社", height: 12, maxKm: 3, minAngle: 0.2 },
+  temple: { label: "寺", height: 15, maxKm: 1.2, minAngle: 0.5 },
+  shrine: { label: "神社", height: 12, maxKm: 1, minAngle: 0.5 },
   tower: { label: "塔", height: 50, maxKm: 80, minAngle: 0.1 },
   dam: { label: "ダム", height: 40, maxKm: 10, minAngle: 0.15 },
   bridge: { label: "橋", height: 30, maxKm: 6, minAngle: 0.15 },
   lake: { label: "湖", height: 0, maxKm: 8, minAngle: 0 },
   waterfall: { label: "滝", height: 30, maxKm: 4, minAngle: 0.15 },
-  viewpoint: { label: "名所", height: 10, maxKm: 3, minAngle: 0.2 },
+  viewpoint: { label: "名所", height: 10, maxKm: 2, minAngle: 0.3 },
 };
 
 export function dist(lat1, lon1, lat2, lon2) {
@@ -205,6 +205,7 @@ export function visibilityWindows(sampler, spots, samples, mode, opts = {}) {
   const done = [];
   for (const p of samples) {
     if (p.heading == null) continue;
+    if (!opts.ignoreDark && sunAltitude(p.t, p.lat, p.lon) < DAYLIGHT_SUN_ALT) continue;
     const vis = visibleSpots(sampler, spots, { ...p, mode }, opts);
     for (const v of vis) {
       const w = open.get(v.spot.id);
@@ -220,4 +221,89 @@ export function visibilityWindows(sampler, spots, samples, mode, opts = {}) {
   }
   for (const w of open.values()) done.push(w);
   return done.filter((w) => w.to - w.from >= minSec).sort((a, b) => a.from - b.from);
+}
+
+/**
+ * 太陽の高度(度)。t は UNIX 秒。暗いと山は見えないので、案内は太陽が -4 度(薄明)より上のときだけにする
+ */
+export function sunAltitude(t, lat, lon) {
+  const d = t / 86400 + 2440587.5 - 2451545.0;
+  const g = (357.529 + 0.98560028 * d) * RAD;
+  const q = 280.459 + 0.98564736 * d;
+  const L = (q + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * RAD;
+  const e = (23.439 - 0.00000036 * d) * RAD;
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+  const dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const gmst = (18.697374558 + 24.06570982441908 * d) % 24;
+  const ha = ((gmst * 15 + lon) * RAD - ra);
+  const alt = Math.asin(Math.sin(lat * RAD) * Math.sin(dec) + Math.cos(lat * RAD) * Math.cos(dec) * Math.cos(ha));
+  return alt / RAD;
+}
+export const DAYLIGHT_SUN_ALT = -4;
+
+/**
+ * 同じ山の峰(富士山の剣ヶ峰・白山岳…、鹿島槍ヶ岳 北峰など)を1つにまとめる。
+ * 2.5km 以内の峰は、Wikipedia があるもの → 名前が山・岳で終わるもの → 高いもの の順で1つ残し、標高は一番高い峰に合わせる
+ */
+export function mergePeaks(spots, radiusM = 2500) {
+  const peaks = spots.filter((s) => s.kind === "peak" || s.kind === "volcano");
+  const rest = spots.filter((s) => !(s.kind === "peak" || s.kind === "volcano"));
+  const rank = (s) => (s.wiki ? 4 : 0) + (/(山|岳|富士)$/.test(s.name) ? 2 : 0) + (s.ele ?? 0) / 10000;
+  peaks.sort((a, b) => rank(b) - rank(a));
+  const kept = [];
+  for (const p of peaks) {
+    const k = kept.find((q) => dist(q.lat, q.lon, p.lat, p.lon) < radiusM);
+    if (k) {
+      if ((p.ele ?? 0) > (k.ele ?? 0)) Object.assign(k, { ele: p.ele, lat: p.lat, lon: p.lon });
+      continue;
+    }
+    kept.push({ ...p });
+  }
+  return [...kept, ...rest];
+}
+
+/**
+ * 声の案内の順番(アプリの ScenicCore.Announcer と同じ)。
+ * - 2回続けて(15秒あけて)見えたものだけ(一瞬だけ見えるものは言わない)
+ * - 後ろ(進行方向から120度より後ろ)は言わない
+ * - 今見えているものの点数の上位 top 個の中から、まだ言っていないものを1つ
+ * - 案内の間は gap 秒あける。同じスポットは見えている間はもう言わず、見えなくなって forget 秒たち、
+ *   前に言ってから repeat 秒たったら言い直す
+ */
+export class Announcer {
+  constructor(o = {}) {
+    this.gap = o.gap ?? 60;
+    this.repeat = o.repeat ?? 1200;
+    this.forget = o.forget ?? 60;
+    this.top = o.top ?? 3;
+    this.maxRel = o.maxRel ?? 120;
+    this.lastSaid = -Infinity;
+    this.saidAt = new Map();
+    this.seenAt = new Map();
+    this.firstSeen = new Map();
+  }
+  update(t, hits) {
+    for (const [id, last] of this.seenAt) {
+      if (t - last > this.forget) {
+        this.seenAt.delete(id);
+        this.firstSeen.delete(id);
+      }
+    }
+    const fresh = [];
+    hits.forEach((h, i) => {
+      const id = h.spot.id;
+      const was = this.seenAt.has(id);
+      this.seenAt.set(id, t);
+      if (!this.firstSeen.has(id)) this.firstSeen.set(id, t);
+      if (i >= this.top || Math.abs(h.rel) > this.maxRel) return;
+      if (t - this.firstSeen.get(id) < 10) return;
+      const said = this.saidAt.get(id);
+      if (said != null && (was || t - said < this.repeat)) return;
+      fresh.push(h);
+    });
+    if (t - this.lastSaid < this.gap || !fresh.length) return [];
+    this.saidAt.set(fresh[0].spot.id, t);
+    this.lastSaid = t;
+    return [fresh[0]];
+  }
 }

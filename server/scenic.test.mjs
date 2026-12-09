@@ -81,3 +81,32 @@ describe("visibleSpots", () => {
     expect(p.to).toBe(120);
   });
 });
+
+import { sunAltitude, mergePeaks, Announcer } from "./scenic.mjs";
+describe("暗さ・峰のまとめ・案内の順番", () => {
+  it("12/9 松本の日の入り(16:35ごろ)", () => {
+    const at = (h) => sunAltitude(Date.parse(`2026-12-09T${h}:00+09:00`) / 1000, 36.23, 137.96);
+    expect(at("15:00")).toBeGreaterThan(5);
+    expect(Math.abs(at("16:35"))).toBeLessThan(1.5);
+    expect(at("18:30")).toBeLessThan(-15);
+  });
+  it("富士山の峰は1つにまとめる", () => {
+    const m = mergePeaks([
+      { id: 1, name: "剣ヶ峰", kind: "peak", lat: 35.3606, lon: 138.7274, ele: 3776, wiki: "ja:剣ヶ峰" },
+      { id: 2, name: "富士山", kind: "peak", lat: 35.3628, lon: 138.731, ele: 3776, wiki: "ja:富士山" },
+      { id: 3, name: "白山岳", kind: "peak", lat: 35.367, lon: 138.732, ele: 3756 },
+      { id: 4, name: "宝永山", kind: "peak", lat: 35.3256, lon: 138.7139, ele: 2693, wiki: "ja:宝永山" },
+    ]);
+    expect(m.map((s) => s.name).sort()).toEqual(["宝永山", "富士山"]);
+  });
+  it("2回続けて見えたら1つずつ、後ろは言わない、60秒あける", () => {
+    const h = (id, rel) => ({ spot: { id, name: id }, rel });
+    const a = new Announcer();
+    expect(a.update(0, [h("a", 10), h("b", 20)])).toEqual([]);
+    expect(a.update(15, [h("a", 10), h("b", 20)]).map((x) => x.spot.id)).toEqual(["a"]);
+    expect(a.update(30, [h("a", 10), h("b", 20)])).toEqual([]);
+    expect(a.update(75, [h("a", 10), h("b", 20)]).map((x) => x.spot.id)).toEqual(["b"]);
+    expect(a.update(150, [h("c", 170), h("c2", 170)])).toEqual([]);
+    expect(a.update(165, [h("c", 170)])).toEqual([]);
+  });
+});

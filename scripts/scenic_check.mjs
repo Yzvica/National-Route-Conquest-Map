@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { visibilityWindows, visibleSpots, trackHeading, announceText, dist, KIND_INFO } from "../server/scenic.mjs";
+import { visibilityWindows, visibleSpots, trackHeading, announceText, mergePeaks, sunAltitude, DAYLIGHT_SUN_ALT, Announcer } from "../server/scenic.mjs";
 
 const args = process.argv.slice(2);
 const opt = { log: [], every: 15, mode: null, out: "scenic-out", cache: null, spots: null };
@@ -254,24 +254,21 @@ out center tags;`;
   return spots;
 }
 
-// ---------- 案内の流し方(アプリに入れるときと同じ考え) ----------
-// 見え始めたスポットを、点数の高い順に1つずつ。案内の間は 20 秒あける。同じスポットは 10 分あけないともう一度言わない
-function simulateAnnounce(windows) {
-  const events = windows.map((w) => ({ t: w.first.t, w })).sort((a, b) => a.t - b.t);
-  const said = new Map();
+// ---------- 案内の流し方(アプリと同じ Announcer を、15秒ごとの地点で動かす) ----------
+function simulateAnnounce(samples, mode, wins) {
+  const a = new Announcer();
   const out = [];
   let lastT = -Infinity;
-  const queue = [];
-  for (const ev of events) queue.push(ev);
-  queue.sort((a, b) => a.t - b.t || b.w.best.score - a.w.best.score);
-  for (const ev of queue) {
-    const id = ev.w.spot.id;
-    if (said.has(id) && ev.t - said.get(id) < 600) continue;
-    const t = Math.max(ev.t, lastT + 20);
-    if (t > ev.w.to) continue; // 言う前に見えなくなった
-    out.push({ t, text: announceText(ev.w.first), w: ev.w });
-    said.set(id, t);
-    lastT = t;
+  for (const p of samples) {
+    if (p.heading == null) continue;
+    if (sunAltitude(p.t, p.lat, p.lon) < DAYLIGHT_SUN_ALT) continue;
+    if (p.t - lastT < 14) continue;
+    lastT = p.t;
+    const hits = visibleSpots(sampler, spots, { ...p, mode });
+    for (const h of a.update(p.t, hits)) {
+      const w = wins.find((x) => x.spot.id === h.spot.id && x.from <= p.t && p.t <= x.to) ?? { from: p.t, to: p.t, best: h };
+      out.push({ t: p.t, text: announceText(h), h, at: [p.lat, p.lon], w });
+    }
   }
   return out;
 }
@@ -286,7 +283,7 @@ let [minLa, maxLa, minLo, maxLo] = [90, -90, 180, -180];
 for (const p of all) { minLa = Math.min(minLa, p.lat); maxLa = Math.max(maxLa, p.lat); minLo = Math.min(minLo, p.lon); maxLo = Math.max(maxLo, p.lon); }
 const near = [minLa - 0.15, minLo - 0.18, maxLa + 0.15, maxLo + 0.18];
 const far = [minLa - 1.2, minLo - 1.5, maxLa + 1.2, maxLo + 1.5];
-let spots = opt.spots ? JSON.parse(fs.readFileSync(opt.spots, "utf8")) : await fetchSpots(near, far);
+let spots = mergePeaks(opt.spots ? JSON.parse(fs.readFileSync(opt.spots, "utf8")) : await fetchSpots(near, far));
 console.log(`スポット ${spots.length} 件(${Object.entries(spots.reduce((m, s) => ((m[s.kind] = (m[s.kind] ?? 0) + 1), m), {})).map(([k, n]) => `${k} ${n}`).join("・")})`);
 
 // 標高タイル: 遠く用 z11 は、ログの各点から 150km の範囲(スポットのある所までで足りる)
@@ -319,10 +316,11 @@ for (const log of logs) {
   const t0 = Date.now();
   const wins = visibilityWindows(sampler, spots, samples, mode);
   console.log(`  見えた区間 ${wins.length} 件(${((Date.now() - t0) / 1000).toFixed(1)} 秒)`);
-  const ann = simulateAnnounce(wins);
+  const ann = simulateAnnounce(samples, mode, wins);
   const first = log.pts[0], lastP = log.pts[log.pts.length - 1];
   md.push(`## ${log.name}(${mode}・${jstDate(first.t)} ${jst(first.t)}〜${jst(lastP.t)})`, "");
-  md.push(`見えたはずのスポット ${new Set(wins.map((w) => w.spot.id)).size} 件・案内 ${ann.length} 回`, "");
+  const dark = samples.filter((p) => sunAltitude(p.t, p.lat, p.lon) < DAYLIGHT_SUN_ALT).length;
+  md.push(`見えたはずのスポット ${new Set(wins.map((w) => w.spot.id)).size} 件・案内 ${ann.length} 回${dark ? `(暗い間 ${Math.round((dark * opt.every) / 60)}分ほどは案内なし)` : ""}`, "");
   md.push("| 時刻 | 案内の文 | 見えていた時間 | 一番よく見えた所 |", "|---|---|---|---|");
   for (const a of ann) {
     const w = a.w;
@@ -332,11 +330,11 @@ for (const log of logs) {
   for (const w of wins) {
     csvW.push([log.name, w.spot.name, w.spot.kind, jst(w.from), jst(w.to), Math.round(w.to - w.from), w.first.side, w.first.clock, (w.first.d / 1000).toFixed(1), (w.best.d / 1000).toFixed(1), Math.round(w.best.visibleM), w.first.lat.toFixed(5), w.first.lon.toFixed(5), w.spot.wiki ?? ""].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","));
   }
-  for (const a of ann) csvA.push([log.name, jst(a.t), a.text, a.w.first.lat.toFixed(5), a.w.first.lon.toFixed(5)].map((v) => `"${v}"`).join(","));
+  for (const a of ann) csvA.push([log.name, jst(a.t), a.text, a.at[0].toFixed(5), a.at[1].toFixed(5)].map((v) => `"${v}"`).join(","));
   mapData.push({
     name: log.name,
     track: samples.map((s) => [+s.lat.toFixed(5), +s.lon.toFixed(5)]),
-    ann: ann.map((a) => ({ t: jst(a.t), text: a.text, at: [a.w.first.lat, a.w.first.lon], spot: [a.w.spot.lat, a.w.spot.lon], name: a.w.spot.name, kind: a.w.spot.kind, side: a.w.first.window })),
+    ann: ann.map((a) => ({ t: jst(a.t), text: a.text, at: a.at, spot: [a.h.spot.lat, a.h.spot.lon], name: a.h.spot.name, kind: a.h.spot.kind, side: a.h.window })),
   });
 }
 const head = [
@@ -361,6 +359,6 @@ let b=[];for(const l of D){const pl=L.polyline(l.track,{color:'#222',weight:3}).
 for(const a of l.ann){L.polyline([a.at,a.spot],{color:C[a.side],weight:1.5,dashArray:'4 4'}).addTo(m);
 L.circleMarker(a.at,{radius:4,color:C[a.side]}).bindPopup(a.t+' '+a.text).addTo(m);
 L.circleMarker(a.spot,{radius:5,color:'#000',fillColor:C[a.side],fillOpacity:.9}).bindTooltip(a.name).addTo(m);}}
-m.fitBounds(b);const lg=L.control({position:'topright'});lg.onAdd=()=>{const d=L.DomUtil.create('div','lg');d.innerHTML='<b style=color:#e5484d>左の窓</b> / <b style=color:#3e63dd>右の窓</b> / <b style=color:#30a46c>正面</b><br>点線=見え始めた所→スポット';return d};lg.addTo(m);
+m.fitBounds(b);const lg=L.control({position:'topright'});lg.onAdd=()=>{const d=L.DomUtil.create('div','lg');d.innerHTML='<b style=color:#e5484d>左の窓</b> / <b style=color:#3e63dd>右の窓</b> / <b style=color:#30a46c>正面</b><br>点線=案内した所→スポット';return d};lg.addTo(m);
 </script>`);
 console.log(`出力: ${path.resolve(opt.out)}`);
