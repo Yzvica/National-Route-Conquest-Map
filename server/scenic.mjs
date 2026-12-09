@@ -21,11 +21,10 @@ export const KIND_INFO = {
   volcano: { label: "山", height: 0, maxKm: 150, minAngle: 0.1 },
   castle: { label: "城", height: 25, maxKm: 15, minAngle: 0.15 },
   pagoda: { label: "塔", height: 30, maxKm: 15, minAngle: 0.15 },
-  temple: { label: "寺", height: 15, maxKm: 1.2, minAngle: 0.5 },
+  temple: { label: "寺", height: 15, maxKm: 0.8, minAngle: 0.5 },
   shrine: { label: "神社", height: 12, maxKm: 1, minAngle: 0.5 },
   tower: { label: "塔", height: 50, maxKm: 80, minAngle: 0.1 },
   dam: { label: "ダム", height: 40, maxKm: 10, minAngle: 0.15 },
-  bridge: { label: "橋", height: 30, maxKm: 6, minAngle: 0.15 },
   lake: { label: "湖", height: 0, maxKm: 8, minAngle: 0 },
   waterfall: { label: "滝", height: 30, maxKm: 4, minAngle: 0.15 },
   viewpoint: { label: "名所", height: 10, maxKm: 2, minAngle: 0.3 },
@@ -119,6 +118,17 @@ export function lineOfSight(sampler, obs, target, opts = {}) {
   return { d, visibleM, clearM, angle: Math.atan(tAngle) / RAD, blocker };
 }
 
+/**
+ * 有名さ(案内の優先度)。山は高いほど・Wikipedia があるほど上(富士山 ≒ 14、2000m 級 ≒ 4、1000m 級 ≒ 1)。
+ * 小さな山や近くの寺社が、大きな山の案内の枠を取らないようにする
+ */
+export function fame(s) {
+  const w = s.wiki ? 1 : 0.4;
+  if (s.kind === "peak" || s.kind === "volcano") return w * Math.max(0.3, ((s.ele ?? 0) / 1000) ** 2);
+  const base = { castle: 3, pagoda: 2, tower: 2, lake: 2, dam: 1, waterfall: 1, viewpoint: 0.8, temple: 0.5, shrine: 0.5 }[s.kind] ?? 0.5;
+  return w * base;
+}
+
 /** スポットの頂の標高(DEM と OSM の値・建物の高さから) */
 export function spotTop(spot, sampler) {
   const info = KIND_INFO[spot.kind] ?? KIND_INFO.viewpoint;
@@ -150,7 +160,7 @@ export function visibleSpots(sampler, spots, pos, opts = {}) {
     const dir = relativeDirection(pos.heading, brg);
     if (s.kind === "lake") {
       // 湖は面なので見通しは見ず、近さだけで(形のない点データのため)
-      out.push({ spot: s, d, brg, ...dir, visibleM: 0, angle: 0, score: 1 - d / (maxKm * 1000) });
+      out.push({ spot: s, d, brg, ...dir, visibleM: 0, angle: 0, score: (1 - d / (maxKm * 1000)) * fame(s) });
       continue;
     }
     const top = spotTop(s, sampler);
@@ -165,8 +175,8 @@ export function visibleSpots(sampler, spots, pos, opts = {}) {
     const shownM = isPeak ? los.visibleM : Math.min(los.visibleM, top - (sampler(s.lat, s.lon) ?? 0));
     const apparent = Math.atan(shownM / d) / RAD;
     if (apparent < info.minAngle) continue;
-    // 並べる順: 見かけの大きさ × 有名さ(Wikipedia があるか)
-    const score = apparent * (s.wiki ? 2 : 1) * (s.rank ?? 1);
+    // 並べる順: 見かけの大きさ × 有名さ
+    const score = apparent * fame(s);
     out.push({ spot: s, d, brg, ...dir, visibleM: los.visibleM, angle: los.angle, apparent, score });
   }
   out.sort((a, b) => b.score - a.score);
@@ -243,32 +253,28 @@ export const DAYLIGHT_SUN_ALT = -4;
 
 /**
  * 同じ山の峰(富士山の剣ヶ峰・白山岳…、鹿島槍ヶ岳 北峰など)を1つにまとめる。
- * 2.5km 以内の峰は、Wikipedia があるもの → 名前が山・岳で終わるもの → 高いもの の順で1つ残し、標高は一番高い峰に合わせる
+ * 1.2km 以内の峰は、Wikipedia があるもの → 名前が山・岳で終わるもの → 高いもの の順で1つ残す(名前・標高・位置はその峰のまま)。
+ * 槍ヶ岳と南岳(約2km)のような別の山はまとめない
  */
-export function mergePeaks(spots, radiusM = 2500) {
+export function mergePeaks(spots, radiusM = 1200) {
   const peaks = spots.filter((s) => s.kind === "peak" || s.kind === "volcano");
   const rest = spots.filter((s) => !(s.kind === "peak" || s.kind === "volcano"));
   const rank = (s) => (s.wiki ? 4 : 0) + (/(山|岳|富士)$/.test(s.name) ? 2 : 0) + (s.ele ?? 0) / 10000;
   peaks.sort((a, b) => rank(b) - rank(a));
   const kept = [];
   for (const p of peaks) {
-    const k = kept.find((q) => dist(q.lat, q.lon, p.lat, p.lon) < radiusM);
-    if (k) {
-      if ((p.ele ?? 0) > (k.ele ?? 0)) Object.assign(k, { ele: p.ele, lat: p.lat, lon: p.lon });
-      continue;
-    }
-    kept.push({ ...p });
+    if (kept.some((q) => dist(q.lat, q.lon, p.lat, p.lon) < radiusM)) continue;
+    kept.push(p);
   }
   return [...kept, ...rest];
 }
 
 /**
  * 声の案内の順番(アプリの ScenicCore.Announcer と同じ)。
- * - 2回続けて(15秒あけて)見えたものだけ(一瞬だけ見えるものは言わない)
- * - 後ろ(進行方向から120度より後ろ)は言わない
+ * - 3回続けて(15秒おきで30秒)見えたものだけ(一瞬だけ見えるものは言わない)
+ * - 後ろ(進行方向から105度より後ろ。4時・8時より後ろ)は言わない
  * - 今見えているものの点数の上位 top 個の中から、まだ言っていないものを1つ
- * - 案内の間は gap 秒あける。同じスポットは見えている間はもう言わず、見えなくなって forget 秒たち、
- *   前に言ってから repeat 秒たったら言い直す
+ * - 案内の間は gap 秒あける。同じスポットは前に言ってから repeat 秒たつまで言わない
  */
 export class Announcer {
   constructor(o = {}) {
@@ -276,7 +282,7 @@ export class Announcer {
     this.repeat = o.repeat ?? 1200;
     this.forget = o.forget ?? 60;
     this.top = o.top ?? 3;
-    this.maxRel = o.maxRel ?? 120;
+    this.maxRel = o.maxRel ?? 105;
     this.lastSaid = -Infinity;
     this.saidAt = new Map();
     this.seenAt = new Map();
@@ -292,13 +298,14 @@ export class Announcer {
     const fresh = [];
     hits.forEach((h, i) => {
       const id = h.spot.id;
-      const was = this.seenAt.has(id);
+      const last = this.seenAt.get(id);
+      // 続けて見えているか(前の回 = 約15秒前にも見えていたか)
+      if (last == null || t - last > 25) this.firstSeen.set(id, t);
       this.seenAt.set(id, t);
-      if (!this.firstSeen.has(id)) this.firstSeen.set(id, t);
       if (i >= this.top || Math.abs(h.rel) > this.maxRel) return;
-      if (t - this.firstSeen.get(id) < 10) return;
+      if (t - this.firstSeen.get(id) < 25) return;
       const said = this.saidAt.get(id);
-      if (said != null && (was || t - said < this.repeat)) return;
+      if (said != null && t - said < this.repeat) return;
       fresh.push(h);
     });
     if (t - this.lastSaid < this.gap || !fresh.length) return [];

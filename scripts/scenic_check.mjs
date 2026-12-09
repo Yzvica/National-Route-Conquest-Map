@@ -82,8 +82,8 @@ function sample(pts, every) {
     if (p.t - last < every) continue;
     last = p.t;
     let heading = null;
-    if (p.speed > 1.4 && p.course >= 0) heading = p.course;
-    else if (p.speed == null || p.speed < 0 || p.speed > 1.4) heading = trackHeading(pts, i, 150);
+    // 遅いと向きがぶれるので、時速15km 以上のときだけ。向きは前後 300m の動きから(GPS の course は揺れる)
+    if (p.speed == null || p.speed < 0 || p.speed > 4) heading = trackHeading(pts, i, 300);
     out.push({ t: p.t, lat: p.lat, lon: p.lon, heading });
   }
   return out;
@@ -201,7 +201,6 @@ function kindOf(t) {
   if (t.waterway === "dam") return "dam";
   if (t.waterway === "waterfall") return "waterfall";
   if (t.natural === "water") return "lake";
-  if (t.man_made === "bridge" || t.bridge) return "bridge";
   if (t.tourism === "viewpoint") return "viewpoint";
   return null;
 }
@@ -221,7 +220,6 @@ async function fetchSpots(bboxNear, bboxFar) {
   nwr["waterway"="dam"]["name"](${bn});
   nwr["waterway"="waterfall"]["name"]["wikipedia"](${bn});
   nwr["natural"="water"]["name"]["wikipedia"](${bn});
-  nwr["man_made"="bridge"]["name"]["wikipedia"](${bn});
   nwr["tourism"="viewpoint"]["name"]["wikipedia"](${bn});
 );
 out center tags;`;

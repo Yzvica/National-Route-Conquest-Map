@@ -82,7 +82,7 @@ describe("visibleSpots", () => {
   });
 });
 
-import { sunAltitude, mergePeaks, Announcer } from "./scenic.mjs";
+import { sunAltitude, mergePeaks, Announcer, fame } from "./scenic.mjs";
 describe("暗さ・峰のまとめ・案内の順番", () => {
   it("12/9 松本の日の入り(16:35ごろ)", () => {
     const at = (h) => sunAltitude(Date.parse(`2026-12-09T${h}:00+09:00`) / 1000, 36.23, 137.96);
@@ -96,17 +96,31 @@ describe("暗さ・峰のまとめ・案内の順番", () => {
       { id: 2, name: "富士山", kind: "peak", lat: 35.3628, lon: 138.731, ele: 3776, wiki: "ja:富士山" },
       { id: 3, name: "白山岳", kind: "peak", lat: 35.367, lon: 138.732, ele: 3756 },
       { id: 4, name: "宝永山", kind: "peak", lat: 35.3256, lon: 138.7139, ele: 2693, wiki: "ja:宝永山" },
+      { id: 5, name: "槍ヶ岳", kind: "peak", lat: 36.3420, lon: 137.6476, ele: 3180, wiki: "ja:槍ヶ岳" },
+      { id: 6, name: "南岳", kind: "peak", lat: 36.3239, lon: 137.6430, ele: 3033, wiki: "ja:南岳" },
+      { id: 7, name: "水ヶ森", kind: "peak", lat: 35.745, lon: 138.58, ele: 1553 },
+      { id: 8, name: "帯那山", kind: "peak", lat: 35.7298, lon: 138.5948, ele: 1422, wiki: "ja:帯那山" },
     ]);
-    expect(m.map((s) => s.name).sort()).toEqual(["宝永山", "富士山"]);
+    expect(m.map((s) => s.name).sort()).toEqual(["南岳", "宝永山", "富士山", "帯那山", "槍ヶ岳", "水ヶ森"].sort());
+    expect(m.find((s) => s.name === "帯那山").ele).toBe(1422);
   });
-  it("2回続けて見えたら1つずつ、後ろは言わない、60秒あける", () => {
+  it("3回続けて見えたら1つずつ、後ろ(4時・8時より後ろ)は言わない、60秒あける", () => {
     const h = (id, rel) => ({ spot: { id, name: id }, rel });
     const a = new Announcer();
     expect(a.update(0, [h("a", 10), h("b", 20)])).toEqual([]);
-    expect(a.update(15, [h("a", 10), h("b", 20)]).map((x) => x.spot.id)).toEqual(["a"]);
-    expect(a.update(30, [h("a", 10), h("b", 20)])).toEqual([]);
-    expect(a.update(75, [h("a", 10), h("b", 20)]).map((x) => x.spot.id)).toEqual(["b"]);
-    expect(a.update(150, [h("c", 170), h("c2", 170)])).toEqual([]);
-    expect(a.update(165, [h("c", 170)])).toEqual([]);
+    expect(a.update(15, [h("a", 10), h("b", 20)])).toEqual([]);
+    expect(a.update(30, [h("a", 10), h("b", 20)]).map((x) => x.spot.id)).toEqual(["a"]);
+    for (const t of [45, 60, 75]) expect(a.update(t, [h("a", 10), h("b", 20)])).toEqual([]);
+    expect(a.update(90, [h("a", 10), h("b", 20)]).map((x) => x.spot.id)).toEqual(["b"]);
+    for (const t of [150, 165, 180, 195]) expect(a.update(t, [h("c", 120)])).toEqual([]);
+    // 途切れたら数え直す
+    const b = new Announcer();
+    b.update(0, [h("x", 0)]);
+    b.update(15, [h("x", 0)]);
+    expect(b.update(60, [h("x", 0)])).toEqual([]);
+  });
+  it("大きい山ほど有名さが上", () => {
+    expect(fame({ kind: "peak", ele: 3776, wiki: "x" })).toBeGreaterThan(fame({ kind: "peak", ele: 1000, wiki: "x" }) * 10);
+    expect(fame({ kind: "temple", wiki: "x" })).toBeLessThan(fame({ kind: "peak", ele: 2000, wiki: "x" }));
   });
 });
