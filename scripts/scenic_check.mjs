@@ -217,7 +217,7 @@ async function fetchSpots(bboxNear, bboxFar) {
   nwr["building"="pagoda"](${bn});
   nwr["tower:type"="pagoda"](${bn});
   nwr["man_made"="tower"]["name"]["height"](${bf});
-  nwr["waterway"="dam"]["name"](${bn});
+  nwr["waterway"="dam"]["name"]["wikipedia"](${bn});
   nwr["waterway"="waterfall"]["name"]["wikipedia"](${bn});
   nwr["natural"="water"]["name"]["wikipedia"](${bn});
   nwr["tourism"="viewpoint"]["name"]["wikipedia"](${bn});
@@ -246,6 +246,8 @@ out center tags;`;
     }
     if (kind === "castle" && (t.ruins === "yes" || t.castle_type === "fortress" || /跡$/.test(name)) && !t.building) continue;
     if (kind === "tower" && !(height >= 60)) continue;
+    // 「砂防」のような名前だけのダムは除く(前に取ったキャッシュにもあるので、ここでも見る)
+    if (kind === "dam" && !wiki) continue;
     spots.push({ id: `${e.type[0]}${e.id}`, name, kind, lat, lon, ele: Number.isFinite(ele) ? ele : undefined, height: Number.isFinite(height) ? height : undefined, wiki });
   }
   fs.writeFileSync(file, JSON.stringify(spots));
@@ -282,7 +284,7 @@ for (const p of all) { minLa = Math.min(minLa, p.lat); maxLa = Math.max(maxLa, p
 const near = [minLa - 0.15, minLo - 0.18, maxLa + 0.15, maxLo + 0.18];
 const far = [minLa - 1.2, minLo - 1.5, maxLa + 1.2, maxLo + 1.5];
 // 前に取ったキャッシュに今は扱わない種類(橋など)があれば除く
-let spots = mergePeaks((opt.spots ? JSON.parse(fs.readFileSync(opt.spots, "utf8")) : await fetchSpots(near, far)).filter((s) => KIND_INFO[s.kind]));
+let spots = mergePeaks((opt.spots ? JSON.parse(fs.readFileSync(opt.spots, "utf8")) : await fetchSpots(near, far)).filter((s) => KIND_INFO[s.kind] && !(s.kind === "dam" && !s.wiki)));
 console.log(`スポット ${spots.length} 件(${Object.entries(spots.reduce((m, s) => ((m[s.kind] = (m[s.kind] ?? 0) + 1), m), {})).map(([k, n]) => `${k} ${n}`).join("・")})`);
 
 // 標高タイル: 遠く用 z11 は、ログの各点から 150km の範囲(スポットのある所までで足りる)
