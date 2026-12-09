@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { visibilityWindows, visibleSpots, trackHeading, announceText, mergePeaks, sunAltitude, DAYLIGHT_SUN_ALT, Announcer } from "../server/scenic.mjs";
+import { KIND_INFO, visibilityWindows, visibleSpots, trackHeading, announceText, mergePeaks, sunAltitude, DAYLIGHT_SUN_ALT, Announcer } from "../server/scenic.mjs";
 
 const args = process.argv.slice(2);
 const opt = { log: [], every: 15, mode: null, out: "scenic-out", cache: null, spots: null };
@@ -281,7 +281,8 @@ let [minLa, maxLa, minLo, maxLo] = [90, -90, 180, -180];
 for (const p of all) { minLa = Math.min(minLa, p.lat); maxLa = Math.max(maxLa, p.lat); minLo = Math.min(minLo, p.lon); maxLo = Math.max(maxLo, p.lon); }
 const near = [minLa - 0.15, minLo - 0.18, maxLa + 0.15, maxLo + 0.18];
 const far = [minLa - 1.2, minLo - 1.5, maxLa + 1.2, maxLo + 1.5];
-let spots = mergePeaks(opt.spots ? JSON.parse(fs.readFileSync(opt.spots, "utf8")) : await fetchSpots(near, far));
+// 前に取ったキャッシュに今は扱わない種類(橋など)があれば除く
+let spots = mergePeaks((opt.spots ? JSON.parse(fs.readFileSync(opt.spots, "utf8")) : await fetchSpots(near, far)).filter((s) => KIND_INFO[s.kind]));
 console.log(`スポット ${spots.length} 件(${Object.entries(spots.reduce((m, s) => ((m[s.kind] = (m[s.kind] ?? 0) + 1), m), {})).map(([k, n]) => `${k} ${n}`).join("・")})`);
 
 // 標高タイル: 遠く用 z11 は、ログの各点から 150km の範囲(スポットのある所までで足りる)
