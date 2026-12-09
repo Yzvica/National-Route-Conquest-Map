@@ -21,7 +21,7 @@ export const KIND_INFO = {
   volcano: { label: "山", height: 0, maxKm: 150, minAngle: 0.1 },
   castle: { label: "城", height: 25, maxKm: 15, minAngle: 0.15 },
   pagoda: { label: "塔", height: 30, maxKm: 15, minAngle: 0.15 },
-  temple: { label: "寺", height: 15, maxKm: 0.8, minAngle: 0.5 },
+  temple: { label: "寺", height: 15, maxKm: 1, minAngle: 0.5 },
   shrine: { label: "神社", height: 12, maxKm: 1, minAngle: 0.5 },
   tower: { label: "塔", height: 50, maxKm: 80, minAngle: 0.1 },
   dam: { label: "ダム", height: 40, maxKm: 10, minAngle: 0.15 },
@@ -184,8 +184,17 @@ export function visibleSpots(sampler, spots, pos, opts = {}) {
 }
 
 /** 案内の文(音声と画面) */
+/**
+ * 読み上げる名前。同じ名前の山が多い(駒ヶ岳など)ので、Wikipedia の記事名が名前を含んでいて長ければそちらを使う
+ * (ja:甲斐駒ヶ岳 → 甲斐駒ヶ岳)
+ */
+export function spokenName(s) {
+  const w = typeof s.wiki === "string" && s.wiki.startsWith("ja:") ? s.wiki.slice(3).replace(/\s*\(.*\)$/, "").replace(/_/g, " ") : null;
+  return w && w !== s.name && w.includes(s.name) && w.length <= s.name.length + 4 ? w : s.name;
+}
+
 export function announceText(v) {
-  const s = v.spot;
+  const s = { ...v.spot, name: spokenName(v.spot) };
   const km = v.d >= 10000 ? `${Math.round(v.d / 1000)}キロ` : v.d >= 1000 ? `${(v.d / 1000).toFixed(1)}キロ` : `${Math.round(v.d / 100) * 100}メートル`;
   const ele = (s.kind === "peak" || s.kind === "volcano") && s.ele ? `(${Math.round(s.ele)}m)` : "";
   return `${v.side} ${v.clock}時の方向に ${s.name}${ele}、${km}先`;
@@ -273,13 +282,13 @@ export function mergePeaks(spots, radiusM = 1200) {
  * 声の案内の順番(アプリの ScenicCore.Announcer と同じ)。
  * - 3回続けて(15秒おきで30秒)見えたものだけ(一瞬だけ見えるものは言わない)
  * - 後ろ(進行方向から105度より後ろ。4時・8時より後ろ)は言わない
- * - 今見えているものの点数の上位 top 個の中から、まだ言っていないものを1つ
- * - 案内の間は gap 秒あける。同じスポットは前に言ってから repeat 秒たつまで言わない
+ * - 今見えているものの点数の上位 top 個(山)と、山以外の上位1個(寺社・城など。山に枠を取られないよう別に数える)から、まだ言っていないものを1つ
+ * - 案内の間は gap 秒あける。同じスポットは前に言ってから repeat 秒(45分)たつまで言わない
  */
 export class Announcer {
   constructor(o = {}) {
     this.gap = o.gap ?? 60;
-    this.repeat = o.repeat ?? 1200;
+    this.repeat = o.repeat ?? 2700;
     this.forget = o.forget ?? 60;
     this.top = o.top ?? 3;
     this.maxRel = o.maxRel ?? 105;
@@ -296,13 +305,17 @@ export class Announcer {
       }
     }
     const fresh = [];
-    hits.forEach((h, i) => {
+    let nPeak = 0, nOther = 0;
+    hits.forEach((h) => {
+      const peak = h.spot.kind === "peak" || h.spot.kind === "volcano";
+      const i = peak ? nPeak++ : nOther++;
+      const limit = peak ? this.top : 1;
       const id = h.spot.id;
       const last = this.seenAt.get(id);
       // 続けて見えているか(前の回 = 約15秒前にも見えていたか)
       if (last == null || t - last > 25) this.firstSeen.set(id, t);
       this.seenAt.set(id, t);
-      if (i >= this.top || Math.abs(h.rel) > this.maxRel) return;
+      if (i >= limit || Math.abs(h.rel) > this.maxRel) return;
       if (t - this.firstSeen.get(id) < 25) return;
       const said = this.saidAt.get(id);
       if (said != null && t - said < this.repeat) return;

@@ -82,7 +82,7 @@ describe("visibleSpots", () => {
   });
 });
 
-import { sunAltitude, mergePeaks, Announcer, fame } from "./scenic.mjs";
+import { sunAltitude, mergePeaks, Announcer, fame, spokenName } from "./scenic.mjs";
 describe("暗さ・峰のまとめ・案内の順番", () => {
   it("12/9 松本の日の入り(16:35ごろ)", () => {
     const at = (h) => sunAltitude(Date.parse(`2026-12-09T${h}:00+09:00`) / 1000, 36.23, 137.96);
@@ -105,7 +105,7 @@ describe("暗さ・峰のまとめ・案内の順番", () => {
     expect(m.find((s) => s.name === "帯那山").ele).toBe(1422);
   });
   it("3回続けて見えたら1つずつ、後ろ(4時・8時より後ろ)は言わない、60秒あける", () => {
-    const h = (id, rel) => ({ spot: { id, name: id }, rel });
+    const h = (id, rel) => ({ spot: { id, name: id, kind: "peak" }, rel });
     const a = new Announcer();
     expect(a.update(0, [h("a", 10), h("b", 20)])).toEqual([]);
     expect(a.update(15, [h("a", 10), h("b", 20)])).toEqual([]);
@@ -118,6 +118,24 @@ describe("暗さ・峰のまとめ・案内の順番", () => {
     b.update(0, [h("x", 0)]);
     b.update(15, [h("x", 0)]);
     expect(b.update(60, [h("x", 0)])).toEqual([]);
+  });
+  it("山以外は山とは別に数える", () => {
+    const h = (id, rel, kind = "peak") => ({ spot: { id, name: id, kind }, rel });
+    const a = new Announcer();
+    const hits = [h("a", 0), h("b", 0), h("c", 0), h("d", 0), h("t", 0, "temple")];
+    for (const t of [0, 15]) a.update(t, hits);
+    expect(a.update(30, hits).map((x) => x.spot.id)).toEqual(["a"]);
+    for (const t of [45, 60, 75]) a.update(t, hits);
+    expect(a.update(90, hits).map((x) => x.spot.id)).toEqual(["b"]);
+    for (const t of [105, 120, 135]) a.update(t, hits);
+    expect(a.update(150, hits).map((x) => x.spot.id)).toEqual(["c"]);
+    for (const t of [165, 180, 195]) a.update(t, hits);
+    expect(a.update(210, hits).map((x) => x.spot.id)).toEqual(["t"]);
+  });
+  it("同じ名前の山は Wikipedia の記事名で", () => {
+    expect(spokenName({ name: "駒ヶ岳", wiki: "ja:甲斐駒ヶ岳" })).toBe("甲斐駒ヶ岳");
+    expect(spokenName({ name: "富士山", wiki: "ja:富士山" })).toBe("富士山");
+    expect(spokenName({ name: "観音ヶ岳", wiki: "ja:鳳凰三山" })).toBe("観音ヶ岳");
   });
   it("大きい山ほど有名さが上", () => {
     expect(fame({ kind: "peak", ele: 3776, wiki: "x" })).toBeGreaterThan(fame({ kind: "peak", ele: 1000, wiki: "x" }) * 10);
