@@ -154,6 +154,8 @@ export function visibleSpots(sampler, spots, pos, opts = {}) {
       continue;
     }
     const top = spotTop(s, sampler);
+    // 頂が地平線の下なら山を見るまでもない
+    if (top - obs.h - (d * d) / (2 * R_EFF) < 0) continue;
     const isPeak = s.kind === "peak" || s.kind === "volcano";
     const los = lineOfSight(sampler, obs, { lat: s.lat, lon: s.lon, top }, opts);
     // 山は頂から 30m 以上(遠いほど多く)、建物は高さの 1/3 以上が見えていること
