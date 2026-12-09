@@ -865,7 +865,8 @@ async function saveCourse() {
       const r = await fetch(`${API}/navi/courses`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...course, guide }) });
       if (!r.ok) throw new Error(String(r.status));
       courses = (await r.json()) as Course[];
-      ctx?.toast([guide ? `コース「${nm}」を保存しました(アプリで音声案内できます。案内 ${guide.man.length} か所)` : `コース「${nm}」を保存しました`]);
+      const laned = guide ? guide.man.filter((m) => m.lanes).length : 0;
+      ctx?.toast([guide ? `コース「${nm}」を保存しました(アプリで音声案内できます。案内 ${guide.man.length} か所${laned ? `・うち車線つき ${laned} か所` : ""})` : `コース「${nm}」を保存しました`]);
       render();
       return;
     } catch {

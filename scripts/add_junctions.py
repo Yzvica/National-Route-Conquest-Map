@@ -11,7 +11,11 @@ build_routes.py / build_pref_roads.py は道を 200m ほどに切って点を間
      → 交わる道どうしは同じ座標の点を持つので、ナビはその点でだけ曲がれる。
   2. ランプ(highway=*_link)だけを通って別の道に行ける所を links に書く(立体交差の IC など)。
      要素は [出る点の経度, 緯度, 入る点の経度, 緯度, ランプの長さ m]。ランプの向き(oneway)に従う。
-  3. データの先頭に "topology": 1 を付ける(この処理をしたデータの印。ナビは印のあるデータだけ新しい方法でつなぐ)。
+  3. 交差点の手前の車線(OSM の turn:lanes)を、道の終わりの区間に書く(tl: 点の並びの向きに進むとき、
+     tlb: 逆向きに進むとき)。turn:lanes は道(way)の終わりの交差点での車線なので、道の最後の区間にだけ付ける。
+     値は左の車線から「|」で区切り、1つの車線の向きは「;」で区切る(例 "left|through|through;right")。
+     タグのない道が多いので、ある所だけ。ナビ(src/naviGuide.ts)が案内に車線を付ける
+  4. データの先頭に "topology": 1 を付ける(この処理をしたデータの印。ナビは印のあるデータだけ新しい方法でつなぐ)。
 
   python3 scripts/add_junctions.py --routes routes.json --prefroads prefroads \\
       --ways kokudo.osm.pbf expressway.osm.pbf prefroad.osm.pbf --links links.osm.pbf
@@ -25,6 +29,7 @@ import argparse
 import heapq
 import json
 import math
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -49,22 +54,81 @@ def way_of(sid: str) -> int:
     return int(sid[1:].split("-")[0])
 
 
+def piece_of(sid: str) -> int:
+    return int(sid.rsplit("-", 1)[1])
+
+
+def put_lanes(segs: list[dict], lanes: tuple[str | None, str | None] | None) -> int:
+    """道(同じ way を切った区間)の車線を、進む向きの終わりの区間に書く(tl は最後の区間、tlb は最初の区間)。書いた数"""
+    for s in segs:
+        s.pop("tl", None)
+        s.pop("tlb", None)
+    if not lanes or not segs:
+        return 0
+    ordered = sorted(segs, key=lambda s: piece_of(s["id"]))
+    fwd, bwd = lanes
+    n = 0
+    if fwd:
+        ordered[-1]["tl"] = fwd
+        n += 1
+    if bwd and not (ordered[0].get("pair") or ordered[0].get("oneway")):
+        ordered[0]["tlb"] = bwd
+        n += 1
+    return n
+
+
 def key_of(lon: float, lat: float) -> tuple[int, int]:
     return round(lon * 1e7), round(lat * 1e7)
 
 
+LANE_VALUE = re.compile(r"^[a-z_;|]*$")
+LANE_ARROWS = {"left", "slight_left", "sharp_left", "through", "right", "slight_right", "sharp_right", "reverse",
+               "merge_to_left", "merge_to_right"}
+
+
+def clean_lanes(v: str | None) -> str | None:
+    """turn:lanes の値をそろえる(空白を除き小文字に)。読めない値・矢印が1つもない値は None"""
+    if not v:
+        return None
+    v = re.sub(r"\s+", "", v).lower()
+    if not LANE_VALUE.match(v):
+        return None
+    lanes = [";".join(d for d in lane.split(";") if d in LANE_ARROWS) for lane in v.split("|")]
+    if len(lanes) < 2 or not any(lanes):
+        return None
+    return "|".join(lanes)
+
+
+def lane_tags(tags) -> tuple[str | None, str | None]:
+    """道の車線(進む向きの左から)。(点の並びの向きに進むとき, 逆向きに進むとき)。
+    区間の点の並びは、oneway=-1 の道だけ道と逆になっている(build_routes.py・build_pref_roads.py)ので、
+    一方通行の道は「進める向き=区間の点の並びの向き」として1つ目に入れる"""
+    ow = tags.get("oneway")
+    plain = tags.get("turn:lanes")
+    if ow in ("yes", "true", "1") or tags.get("junction") == "roundabout":
+        return clean_lanes(plain or tags.get("turn:lanes:forward")), None
+    if ow == "-1":
+        return clean_lanes(plain or tags.get("turn:lanes:backward")), None
+    # 両方向に通れる道: 向きの付いたタグだけ(向きのない turn:lanes はどちら向きかわからない)
+    return clean_lanes(tags.get("turn:lanes:forward")), clean_lanes(tags.get("turn:lanes:backward"))
+
+
 class WayNodes(osmium.SimpleHandler):
-    """欲しい道の点の並び(ノード番号と座標)"""
+    """欲しい道の点の並び(ノード番号と座標)と車線"""
 
     def __init__(self, wanted: set[int]) -> None:
         super().__init__()
         self.wanted = wanted
         self.nodes: dict[int, list[tuple[int, float, float]]] = {}
+        self.lanes: dict[int, tuple[str | None, str | None]] = {}
 
     def way(self, w: osmium.osm.Way) -> None:
         if w.id not in self.wanted or w.id in self.nodes:
             return
         self.nodes[w.id] = [(n.ref, n.lon, n.lat) for n in w.nodes if n.location.valid()]
+        fwd, bwd = lane_tags(w.tags)
+        if fwd or bwd:
+            self.lanes[w.id] = (fwd, bwd)
 
 
 class LinkWays(osmium.SimpleHandler):
@@ -270,6 +334,7 @@ def main() -> None:
             if not SKIP_CATS.intersection(s.get("cats", ())):
                 by_way[way_of(s["id"])].append(s)
         added = 0
+        laned = sum(put_lanes(segs, h.lanes.get(w)) for w, segs in by_way.items())
         for n, ws in to_insert.items():
             for w in ws:
                 if w in by_way:
@@ -283,7 +348,7 @@ def main() -> None:
         d["topology"] = 1
         d["links"] = [[*rnd(pos[r]), *rnd(pos[u]), round(length)] for r, u, length in mine]
         p.write_text(json.dumps(d, ensure_ascii=False, separators=(",", ":")))
-        print(f"  {p.name}: 戻した点 {added} / ランプ {len(mine)}", file=sys.stderr)
+        print(f"  {p.name}: 戻した点 {added} / ランプ {len(mine)} / 車線 {laned}", file=sys.stderr)
 
 
 if __name__ == "__main__":

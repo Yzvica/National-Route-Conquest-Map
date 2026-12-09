@@ -76,6 +76,14 @@ export interface Segment {
    * 県別の距離はこの割合で分ける。古いデータにはない
    */
   prefs?: [number, number][];
+  /**
+   * 道(way)の終わりの交差点の手前の車線(OSM の turn:lanes)。点の並びの向きに進むとき。道の最後の区間にだけある。
+   * 左の車線から「|」で区切り、1つの車線の向きは「;」で区切る(例 "left|through|through;right")。
+   * scripts/add_junctions.py で付ける。タグのない道・古いデータにはない
+   */
+  tl?: string;
+  /** tl の、点の並びと逆向きに進むとき(道の最初の区間にだけある) */
+  tlb?: string;
   coords: LonLat[];
 }
 
