@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RoadGraph, dist, planNavi, type NaviPlan } from "./navi";
-import { buildGuide, forkAngle, simplify, turnAngle, turnWord } from "./naviGuide";
+import { buildGuide, forkAngle, laneUse, simplify, turnAngle, turnWord } from "./naviGuide";
 import type { LonLat, Segment } from "./types";
 
 const seg = (id: string, routes: string[], coords: LonLat[]): Segment => ({
@@ -122,5 +122,39 @@ describe("buildGuide", () => {
     const plan = ok(planNavi(new RoadGraph(curve), [{ lon: 140.2, lat: 38.0 }, { lon: 140.22, lat: 38.02 }]));
     const g = buildGuide(plan, "テスト", name);
     expect(g.man.map((m) => m.kind)).toEqual(["arrive"]);
+  });
+
+  it("交差点の手前の道に車線(turn:lanes)があれば、案内に車線と使える車線を付ける", () => {
+    // a1 は交差点で終わる道(最後の区間)。東へ進むときは tl、西へ進むとき(交差点から離れる)は使わない
+    const lanes1 = [{ ...r1[0], tl: "left|through|through;right", tlb: "left|through" }, r1[1]];
+    const plan = ok(planNavi(new RoadGraph([...lanes1, ...r2]), [{ lon: 140.0, lat: 38.0 }, { lon: 140.0228, lat: 38.018 }]));
+    const g = buildGuide(plan, "テスト", name);
+    expect(g.man[0]).toMatchObject({ kind: "road", lanes: "left|through|through;right", use: [0] });
+    expect(g.man[1].lanes).toBeUndefined();
+  });
+
+  it("車線のタグが交差点の手前の道の逆向き(tlb)だけなら付けない", () => {
+    const lanes1 = [{ ...r1[0], tlb: "left|through" }, r1[1]];
+    const plan = ok(planNavi(new RoadGraph([...lanes1, ...r2]), [{ lon: 140.0, lat: 38.0 }, { lon: 140.0228, lat: 38.018 }]));
+    expect(buildGuide(plan, "テスト", name).man[0].lanes).toBeUndefined();
+  });
+
+  it("北から来て国道1号を西へ右折するとき、b1 の逆向き(tlb)の車線を使う", () => {
+    const lanes2 = [{ ...r2[0], tlb: "left;through|right" }];
+    const plan = ok(planNavi(new RoadGraph([...r1, ...lanes2]), [{ lon: 140.0228, lat: 38.018 }, { lon: 140.0, lat: 38.0 }]));
+    const g = buildGuide(plan, "テスト", name);
+    expect(g.man[0]).toMatchObject({ kind: "road", text: "右折、国道1号", lanes: "left;through|right", use: [1] });
+  });
+});
+
+describe("laneUse", () => {
+  it("曲がる向きに合う車線。無ければ近い向き", () => {
+    expect(laneUse("left|through|through;right", "turn", -90)).toEqual([0]);
+    expect(laneUse("left|through|through;right", "turn", 10)).toEqual([1, 2]);
+    expect(laneUse("left|through|through;right", "turn", 90)).toEqual([2]);
+    expect(laneUse("left|slight_right", "turn", 90)).toEqual([1]);
+    expect(laneUse("left||", "road", 0)).toEqual([1, 2]);
+    expect(laneUse("through|through|slight_right", "exitExp", 8)).toEqual([2]);
+    expect(laneUse("left|left", "turn", 90)).toEqual([]);
   });
 });

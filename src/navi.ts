@@ -73,6 +73,11 @@ export interface NaviPlan {
   edgeKinds: EdgeKind[];
   /** 選んだ点(2番目以降。最後は到着)に着く道筋の点の添字 */
   stops: number[];
+  /**
+   * 道筋の辺(path[k]→path[k+1])の先の交差点での車線(Segment.tl。進む向きの左から)。
+   * 辺がデータの道の終わり(進む向き)に着き、その道に車線のタグがあるときだけ。ほかは undefined
+   */
+  edgeLanes?: (string | undefined)[];
 }
 
 export interface NaviOptions {
@@ -259,6 +264,8 @@ interface Edge {
   w: number;
   /** 区間(つなぎの辺は -1、一般道は -2) */
   seg: number;
+  /** 区間の点の並びと逆向きに進む辺 */
+  rev?: true;
 }
 
 /** 高速道路のデータの、本線の区間以外のもの(RouteData の同じ名前の項目) */
@@ -333,7 +340,7 @@ export class RoadGraph {
       const exp = isExpSegment(s);
       this.addLine(c, s.routes, exp, (a, b, d) => {
         this.adj[a].push({ to: b, w: d * wk, seg: si });
-        if (!oneway) this.adj[b].push({ to: a, w: d * wk, seg: si });
+        if (!oneway) this.adj[b].push({ to: a, w: d * wk, seg: si, rev: true });
       });
     });
     if (opts.expressway) this.addExpressway(opts.expressway);
@@ -1250,7 +1257,16 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
   }
   const edgeKinds: EdgeKind[] = edges.map((e) => (e.seg >= 0 ? graph.segments[e.seg] : e.seg === SEG_FREE ? (straight.has(e) ? "free" : "road") : e.seg === SEG_RAMP ? "ramp" : "link"));
   const stops = [...picked, end];
-  return { path: pos, length: acc[end], waypoints, routes: spans.map((sp) => sp.ref), links, acc, freeSpans, straightSpans, freeLegs, expSpans, spans, junctions: graph.junctionsOf(nodes), rampSpans, freshSpans, freshLength, edgeKinds, stops };
+  const edgeLanes = edges.map((e, k) => {
+    if (e.seg < 0) return undefined;
+    const s = graph.segments[e.seg];
+    const lanes = e.rev ? s.tlb : s.tl;
+    if (!lanes) return undefined;
+    // 道の終わりの点に着く辺だけ(turn:lanes は道の終わりの交差点の車線)
+    const tip = e.rev ? s.coords[0] : s.coords[s.coords.length - 1];
+    return dist(pos[k + 1], tip) < 1 ? lanes : undefined;
+  });
+  return { path: pos, length: acc[end], waypoints, routes: spans.map((sp) => sp.ref), links, acc, freeSpans, straightSpans, freeLegs, expSpans, spans, junctions: graph.junctionsOf(nodes), rampSpans, freshSpans, freshLength, edgeKinds, stops, edgeLanes };
 }
 
 const round5 = (v: number) => Math.round(v * 1e5) / 1e5;

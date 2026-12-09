@@ -19,6 +19,13 @@ export interface GuideManeuver {
   text: string;
   /** その先の道の名前(なければ空) */
   road: string;
+  /**
+   * 交差点の手前の車線(OSM の turn:lanes。進む向きの左から「|」区切り、1つの車線の向きは「;」区切り)。
+   * データにある所だけ。例 "left|through|through;right"
+   */
+  lanes?: string;
+  /** lanes のうち、この案内で進むのに使える車線(左から 0 始まり)。わからなければ空 */
+  use?: number[];
 }
 
 export interface NaviGuide {
@@ -39,6 +46,34 @@ export interface NaviGuide {
   ts?: number[];
   /** 全体の秒数。古いデータにはない */
   total?: number;
+}
+
+/** 案内の向きで使える車線の向き(合うものが無ければ次の組を見る) */
+function laneWants(kind: GuideKind, angle: number): string[][] {
+  const a = Math.abs(angle);
+  const side = angle > 0 ? "right" : "left";
+  if (kind === "enterExp" || kind === "exitExp" || kind === "jct") {
+    // 分かれ道: 左右だけ(ほとんど曲がらない)
+    if (a < 3) return [["through", ""]];
+    return [[`slight_${side}`, side], [`merge_to_${side}`, "through", ""]];
+  }
+  if (a < 25) return [["through", ""]];
+  if (a < 55) return [[`slight_${side}`], [side, `sharp_${side}`]];
+  if (a < 150) return [[side, `sharp_${side}`], [`slight_${side}`]];
+  return [["reverse"], [side, `sharp_${side}`]];
+}
+
+/** 車線(turn:lanes の値)のうち、案内の向きに進める車線の添字 */
+export function laneUse(lanes: string, kind: GuideKind, angle: number): number[] {
+  const list = lanes.split("|").map((l) => l.split(";").map((d) => (d === "none" ? "" : d)));
+  for (const want of laneWants(kind, angle)) {
+    const out: number[] = [];
+    list.forEach((dirs, k) => {
+      if (dirs.some((d) => want.includes(d))) out.push(k);
+    });
+    if (out.length) return out;
+  }
+  return [];
 }
 
 /** 交差点で「曲がる」とみなす角度 */
@@ -289,12 +324,31 @@ export function buildGuide(plan: NaviPlan, name: string, routeName: (ref: string
     if (roads[roads.length - 1]?.name !== nm) roads.push({ i: r(roadIdx[k]), name: nm });
   });
 
+  // 案内の交差点の手前の車線(データの道の終わりに着く辺にだけある)
+  const lanesAt = (m: number): string | undefined => {
+    if (!plan.edgeLanes) return undefined;
+    const i = indexAt(acc, m);
+    if (i < 1 || Math.abs(acc[i] - m) > 2) return undefined;
+    return plan.edgeLanes[i - 1];
+  };
+
   return {
     v: 1,
     name,
     length: Math.round(acc[end]),
     pts: idx.flatMap((i) => [r5(path[i][1]), r5(path[i][0])]),
-    man: kept.map((c, k) => ({ i: r(mIdx[k]), at: Math.round(c.m), kind: c.kind, angle: Math.round(c.angle), text: c.text, road: c.road })),
+    man: kept.map((c, k) => {
+      const lanes = c.kind === "arrive" || c.kind === "free" ? undefined : lanesAt(c.m);
+      return {
+        i: r(mIdx[k]),
+        at: Math.round(c.m),
+        kind: c.kind,
+        angle: Math.round(c.angle),
+        text: c.text,
+        road: c.road,
+        ...(lanes ? { lanes, use: laneUse(lanes, c.kind, c.angle) } : {}),
+      };
+    }),
     roads,
     free: freeIdx.map(([a, b]) => [r(a), r(b)]),
     exp: expIdx.map(([a, b]) => [r(a), r(b)]),
