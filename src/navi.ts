@@ -243,6 +243,8 @@ const ROAD_FACTOR = 1.8;
 const roadCost = (d: number) => d * ROAD_FACTOR + freeExtra(d);
 /** 選んだ点がデータの道からこれより離れていたら、一般道の上の点とみなす(一般道も使うとき) */
 const OFF_ROAD = 80;
+/** 選んだ点を高速道路の本線の上の点とみなす距離(m) */
+export const EXP_POINT_SNAP = 60;
 /** 辺の区間の番号: 近くの別の道とのつなぎ / 一般道 */
 const SEG_LINK = -1;
 const SEG_FREE = -2;
@@ -830,6 +832,30 @@ export class RoadGraph {
   }
 
   /**
+   * 高速道路の本線の上に置いた点(本線まで within m 以内で、下の道より本線のほうが近い)なら、その本線の点(上下線とも)。
+   * 高速道路を降りずに通り過ぎる経由地にする(圏央道を回るときなど)。そうでなければ空
+   */
+  nearestExp(p: NaviPoint, within = EXP_POINT_SNAP, slack = 40): number[] {
+    const q: LonLat = [p.lon, p.lat];
+    const n = this.baseSize || this.size;
+    let dExp = Infinity;
+    let dRoad = Infinity;
+    const ds: number[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      if (!this.segNode[i]) continue;
+      const d = dist(q, this.pos(i));
+      if (this.expNode[i]) {
+        ds[i] = d;
+        if (d < dExp) dExp = d;
+      } else if (d < dRoad) dRoad = d;
+    }
+    if (dExp > within || dExp >= dRoad) return [];
+    const out: number[] = [];
+    for (let i = 0; i < n; i++) if (ds[i] !== undefined && ds[i] <= dExp + slack) out.push(i);
+    return out;
+  }
+
+  /**
    * 道筋の点のうち交差点(つながる点が3つ以上)の添字。辺は向き付きなので、入ってくる辺も数える。
    * 一般道の仮の辺(データにない道)は数えない
    */
@@ -1011,7 +1037,16 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
   /** 道から離れた点(その場所にそのまま経由地を置く) */
   const exact = new Set<number>();
   // 一般道も使うときは、道から離れた点はその場所の点にして、一般道で近くの道につなぐ
-  const snap = (p: NaviPoint): number[] => (free && graph.distanceTo(p) > OFF_ROAD ? [graph.addOffRoad(p)] : graph.nearest(p));
+  // 高速道路の本線の上に置いた点は、本線の上で通り過ぎる(降りて下の道の点に寄らない)
+  let onExp = false;
+  const snap = (p: NaviPoint): number[] => {
+    const e = graph.nearestExp(p);
+    onExp = e.length > 0;
+    if (onExp) return e;
+    return free && graph.distanceTo(p) > OFF_ROAD ? [graph.addOffRoad(p)] : graph.nearest(p);
+  };
+  /** 高速道路の上に置いた選んだ点(道筋の点の添字)。経由地として残す */
+  const expPicked = new Set<number>();
   // 前の区間で通った道(上下線の相手も)。後の区間では遠回りとみなす
   const used = new Set<number>();
   // 道のりがわからず直線のままの一般道
@@ -1044,6 +1079,10 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
       }
     if (i < points.length - 1) picked.push(nodes.length - 1);
     if (graph.isTemp(nodes[nodes.length - 1])) exact.add(nodes.length - 1);
+    if (onExp && i < points.length - 1) {
+      exact.add(nodes.length - 1);
+      expPicked.add(nodes.length - 1);
+    }
     from = [nodes[nodes.length - 1]];
   }
   const pos = nodes.map((n) => graph.pos(n));
@@ -1167,7 +1206,7 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
   pushRoute(cur, acc[end]);
   must.add(end);
   // 高速道路の途中には置かない
-  const musts = [...must].filter((i) => i > 0 && (i === end || !(expEdge(edges[i - 1]) && expEdge(edges[i])))).sort((a, b) => a - b);
+  const musts = [...must].filter((i) => i > 0 && (i === end || expPicked.has(i) || !(expEdge(edges[i - 1]) && expEdge(edges[i])))).sort((a, b) => a - b);
 
   /** 高速道路の区間が i の先で終わる点(降りたところ) */
   const expEnd = (i: number) => {
