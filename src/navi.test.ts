@@ -350,6 +350,19 @@ describe("高速も使う", () => {
     expect(g.routesNear({ lon: 140.25, lat: 38.0202 })).toEqual([]);
   });
 
+  it("高速道路の本線の上に置いた点は、降りずに通り過ぎる経由地にする", () => {
+    const g = new RoadGraph(segs, { free: true, expressway: ramps });
+    // 西の端から 140.25 の高速道路の上を通って東の端へ(ここで降りて国道1号に寄らない)
+    const plan = ok(planNavi(g, [from, { lon: 140.25, lat: 38.0201 }, to], { free: true }));
+    expect(plan.expSpans.length).toBe(1);
+    const x = plan.expSpans[0];
+    expect(x.to - x.from).toBeGreaterThan(30000);
+    // 選んだ点は高速道路の上の経由地として残る
+    expect(plan.waypoints.some((w) => w.at > x.from + 1 && w.at < x.to - 1 && Math.abs(w.lon - 140.25) < 0.01)).toBe(true);
+    // 高速道路から離れた点(本線から 60m より遠い)は今までどおり下の道に付ける
+    expect(g.nearestExp({ lon: 140.25, lat: 38.03 })).toEqual([]);
+  });
+
   it("ランプは進む向きの合う車線につなぐ(すぐそばでも反対車線にはつながない)", () => {
     // 東行きの出口。始まりは上り(西行き)の線のほうが近い
     const nearWest = { ramps: [ramps.ramps[0], { k: "out" as const, c: [[140.37, 38.02022], [140.38, 38.01], [140.38, 38.0]] as LonLat[] }] };
