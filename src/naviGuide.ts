@@ -78,6 +78,14 @@ export function laneUse(lanes: string, kind: GuideKind, angle: number): number[]
 
 /** 交差点で「曲がる」とみなす角度 */
 export const TURN_ANGLE = 35;
+/**
+ * TURN_ANGLE より小さく曲がる分かれ道も、ほかの道がこちらと同じくらい(この度数の差まで)まっすぐなら案内する。
+ * 道なりに見えてまっすぐ別の道へ入ってしまうため(コースは左へ21度、ほかの道は右へ13度のような所)
+ */
+const FORK_MARGIN = 10;
+/** 分かれ道として案内する、こちらの曲がりの最小(度)と、ほかの道との向きの差の最小(度) */
+const FORK_MIN = 8;
+const FORK_APART = 15;
 /** 向きを測る長さ(交差点の前後この m の向きを比べる) */
 const ARM = 40;
 /** これより近い案内はまとめる(m) */
@@ -119,6 +127,22 @@ export function turnAngle(path: LonLat[], acc: number[], m: number, arm = ARM): 
   const b = pointAt(path, acc, m + arm);
   if (dist(a, p) < 1 || dist(p, b) < 1) return 0;
   return norm(bearing(p, b) - bearing(a, p));
+}
+
+/**
+ * 小さな角度の分かれ道か: こちらが FORK_MIN 度以上曲がり、ほかに進める道のどれかが、こちらと FORK_APART 度以上違う向きで、
+ * こちらと同じくらい(FORK_MARGIN 度の差まで)かそれよりまっすぐなとき。branches は交差点から進めるほかの道の次の点
+ */
+export function isFork(path: LonLat[], acc: number[], m: number, angle: number, branches: LonLat[]): boolean {
+  if (Math.abs(angle) < FORK_MIN || !branches.length) return false;
+  const p = pointAt(path, acc, m);
+  const a = pointAt(path, acc, m - ARM);
+  if (dist(a, p) < 1) return false;
+  const inB = bearing(a, p);
+  return branches.some((q) => {
+    const rel = norm(bearing(p, q) - inB);
+    return Math.abs(rel) <= Math.abs(angle) + FORK_MARGIN && Math.abs(rel - angle) >= FORK_APART;
+  });
 }
 
 /** 曲がり方の言葉 */
@@ -281,15 +305,20 @@ export function buildGuide(plan: NaviPlan, name: string, routeName: (ref: string
   }
 
   // 3. 交差点で曲がる所(道は同じ)
-  for (const i of plan.junctions) {
+  plan.junctions.forEach((i, j) => {
     const m = acc[i];
-    if (inSpan(plan.expSpans, m) || inSpan(plan.freeSpans, m)) continue;
+    if (inSpan(plan.expSpans, m) || inSpan(plan.freeSpans, m)) return;
     const angle = turnAngle(path, acc, m);
-    if (Math.abs(angle) < TURN_ANGLE) continue;
     const sp = spans.find((s) => m >= s.from - 1 && m < s.to);
     const nm = nameOf(sp?.ref);
+    if (Math.abs(angle) < TURN_ANGLE) {
+      if (!isFork(path, acc, m, angle, plan.junctionBranches?.[j] ?? [])) return;
+      const w = angle > 0 ? "右方向" : "左方向";
+      cands.push({ m, kind: "turn", angle, text: nm ? `${w}、${nm}` : w, road: nm, rank: 1 + Math.abs(angle) / 1000 });
+      return;
+    }
     cands.push({ m, kind: "turn", angle, text: nm ? `${turnWord(angle)}、${nm}` : turnWord(angle), road: nm, rank: 1 + Math.abs(angle) / 1000 });
-  }
+  });
 
   // 近い案内をまとめる(強いほうを残す)
   cands.sort((a, b) => a.m - b.m);

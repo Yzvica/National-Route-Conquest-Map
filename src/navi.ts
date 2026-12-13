@@ -63,6 +63,11 @@ export interface NaviPlan {
   spans: { ref: string; from: number; to: number }[];
   /** 道筋の点のうち、ほかの道と分かれる・合わさる点(交差点)の添字 */
   junctions: number[];
+  /**
+   * junctions と同じ順に、その交差点から道筋のほかに進める道の、次の点の位置。
+   * 小さな角度の分かれ道(ほかの道のほうがまっすぐ)を案内するのに使う(naviGuide)
+   */
+  junctionBranches?: LonLat[][];
   /** ランプ・JCT(高速道路の出入りと乗り換え)の区間(道筋の最初からの距離 m) */
   rampSpans: { from: number; to: number }[];
   /** まだ通っていない道の区間(道筋の最初からの距離 m)。NaviOptions.fresh を渡したときだけ */
@@ -875,6 +880,24 @@ export class RoadGraph {
     return out;
   }
 
+  /**
+   * 交差点(道筋の点の添字 idx)から、道筋の前後の点以外へ進める道(データの道とランプ)の、次の点の位置。
+   * 3m より近い点は向きが定まらないので除く
+   */
+  branchesOf(nodes: number[], idx: number[]): LonLat[][] {
+    return idx.map((i) => {
+      const n = nodes[i];
+      const here = this.pos(n);
+      const out: LonLat[] = [];
+      for (const e of this.adj[n]) {
+        if (e.seg === SEG_FREE || e.seg === SEG_LINK || e.to === nodes[i - 1] || e.to === nodes[i + 1]) continue;
+        const q = this.pos(e.to);
+        if (dist(here, q) >= 3) out.push(q);
+      }
+      return out;
+    });
+  }
+
   /** 点からいちばん近い道までの距離(m) */
   distanceTo(p: NaviPoint): number {
     const n = this.nearest(p, 0, Infinity);
@@ -1305,7 +1328,8 @@ function planInner(graph: RoadGraph, points: NaviPoint[], opts: NaviOptions): Na
     const tip = e.rev ? s.coords[0] : s.coords[s.coords.length - 1];
     return dist(pos[k + 1], tip) < 1 ? lanes : undefined;
   });
-  return { path: pos, length: acc[end], waypoints, routes: spans.map((sp) => sp.ref), links, acc, freeSpans, straightSpans, freeLegs, expSpans, spans, junctions: graph.junctionsOf(nodes), rampSpans, freshSpans, freshLength, edgeKinds, stops, edgeLanes };
+  const junctions = graph.junctionsOf(nodes);
+  return { path: pos, length: acc[end], waypoints, routes: spans.map((sp) => sp.ref), links, acc, freeSpans, straightSpans, freeLegs, expSpans, spans, junctions, junctionBranches: graph.branchesOf(nodes, junctions), rampSpans, freshSpans, freshLength, edgeKinds, stops, edgeLanes };
 }
 
 const round5 = (v: number) => Math.round(v * 1e5) / 1e5;

@@ -147,6 +147,32 @@ describe("buildGuide", () => {
   });
 });
 
+describe("小さな角度の分かれ道", () => {
+  // 東から西へ進み、交差点 J でコース(国道1号)は左へ21度、ほかの道(国道2号)は右へ13度(こちらのほうがまっすぐ)
+  const J: LonLat = [140.0, 38.0];
+  const at = (deg: number, m: number): LonLat => [
+    J[0] + (m * Math.sin((deg * Math.PI) / 180)) / (111320 * Math.cos((38 * Math.PI) / 180)),
+    J[1] + (m * Math.cos((deg * Math.PI) / 180)) / 110950,
+  ];
+  const inSeg = seg("in", ["1"], [[140.01, 38.0], J]);
+  const plan = (otherDeg: number) => {
+    const a = seg("a", ["1"], [J, at(270 - 21, 800)]);
+    const b = seg("b", ["2"], [J, at(otherDeg, 800)]);
+    return ok(planNavi(new RoadGraph([inSeg, a, b]), [{ lon: 140.01, lat: 38.0 }, { lon: at(249, 800)[0], lat: at(249, 800)[1] }]));
+  };
+  it("ほかの道のほうがまっすぐなら、21度でも「左方向」と案内する", () => {
+    const g = buildGuide(plan(270 + 13), "t", name);
+    const m = g.man.find((x) => x.kind === "turn");
+    expect(m?.text).toBe("左方向、国道1号");
+    expect(m?.at).toBeGreaterThan(850);
+    expect(m?.at).toBeLessThan(900);
+  });
+  it("ほかの道が大きく曲がる(右へ60度)なら、道なりなので案内しない", () => {
+    const g = buildGuide(plan(270 + 60), "t", name);
+    expect(g.man.filter((x) => x.kind === "turn")).toEqual([]);
+  });
+});
+
 describe("laneUse", () => {
   it("曲がる向きに合う車線。無ければ近い向き", () => {
     expect(laneUse("left|through|through;right", "turn", -90)).toEqual([0]);

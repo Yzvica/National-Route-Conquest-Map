@@ -5,8 +5,8 @@
 // 地図を開いたときは一覧だけを読み、拡大した場所のマスや、ログが通った場所のマスをあとから読む(src/splitData.ts)。
 // サーバーでの判定(judgeWorker)は今までどおり routes.json をそのまま使う。
 // Node.js の標準機能だけで動く。npm run build の最初に実行される。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 export const SPLIT_FORMAT = 1;
 /** マスの大きさ(度) */
@@ -171,11 +171,38 @@ export function splitDataDir(dir, log = console.log) {
     for (const [key, cell] of cells) writeFileSync(join(tmp, `${key}.json`), JSON.stringify(cell));
     writeFileSync(join(tmp, "index.json"), JSON.stringify(index));
     writeFileSync(join(tmp, "source.txt"), stamp);
-    rmSync(out, { recursive: true, force: true });
-    mkdirSync(join(dir, "split"), { recursive: true });
-    renameSync(tmp, out);
+    replaceDir(tmp, out);
     const mb = (statSync(join(out, "index.json")).size / 1e6).toFixed(1);
     log(`${file}: 一覧 ${mb}MB と ${cells.size} マスに分けました(${((Date.now() - started) / 1000).toFixed(1)} 秒)`);
+  }
+}
+
+/**
+ * tmp フォルダで out フォルダを置き換える。Windows では、中のファイルを動いているサーバー・エクスプローラー・ウイルス対策などが
+ * 開いていると、消す・名前を変えるが EPERM / EBUSY で断られることがある(2026-12-13 MiniPC の自動更新がここで止まった)。
+ * 少し待って何度かやり直し、それでもだめなら中身を上書きでコピーする
+ */
+export function replaceDir(tmp, out, tries = 10, waitMs = 500) {
+  const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  mkdirSync(dirname(out), { recursive: true });
+  let last;
+  for (let t = 0; t < tries; t++) {
+    try {
+      rmSync(out, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      renameSync(tmp, out);
+      return "rename";
+    } catch (e) {
+      if (!["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"].includes(e.code)) throw e;
+      last = e;
+      sleep(waitMs);
+    }
+  }
+  try {
+    cpSync(tmp, out, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    return "copy";
+  } catch (e) {
+    throw new Error(`${out} を置き換えられませんでした(${last?.code ?? ""} → ${e.code ?? e.message})。中のファイルを開いているもの(サーバー・エクスプローラーなど)を閉じてやり直してください`);
   }
 }
 
