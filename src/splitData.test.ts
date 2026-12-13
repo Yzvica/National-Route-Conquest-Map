@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error 型のない .mjs(Node のスクリプト)
-import { splitRouteData } from "../scripts/split_data.mjs";
+import { replaceDir, splitRouteData } from "../scripts/split_data.mjs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import fixture from "./__fixtures__/routes.json";
 import { judgeLog } from "./judge";
 import { openSplit, splitLoaderOf, type SplitIndex } from "./splitData";
@@ -109,5 +112,21 @@ describe("分けて読む道路データ", () => {
     expect(a.coverage.size).toBeGreaterThan(0);
     expect([...b.coverage].sort()).toEqual([...a.coverage].sort());
     expect(fetched.length).toBeGreaterThan(0);
+  });
+});
+
+describe("replaceDir", () => {
+  it("できたフォルダで前のフォルダを置き換える(前のファイルは残らない)", () => {
+    const root = mkdtempSync(join(tmpdir(), "split-"));
+    const out = join(root, "split", "routes");
+    const tmp = `${out}.tmp`;
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, "old.json"), "1");
+    mkdirSync(tmp, { recursive: true });
+    writeFileSync(join(tmp, "index.json"), "2");
+    expect(replaceDir(tmp, out)).toBe("rename");
+    expect(readdirSync(out)).toEqual(["index.json"]);
+    expect(existsSync(tmp)).toBe(false);
+    rmSync(root, { recursive: true, force: true });
   });
 });
