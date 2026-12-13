@@ -91,6 +91,8 @@ WIKI_REL_IN = 0.8
 WIKI_MAX_MOVE = 0.5
 # リレーションのない道だけでできた路線は、これより短ければ ref の付け間違いなどの切れ端とみなして除く(m)
 MIN_LOOSE_ROUTE = 300.0
+# ただし駅前の停車場線は数十mのものもあるので、名前が停車場線のものと、Wikipedia の県道一覧に載っている番号は短くても残す
+STATION_ROUTE = re.compile(r"停車場(前)?線$")
 # アプリが「このあたりにどの都道府県の道があるか」を調べる格子の大きさ(度)
 CELL = 0.1
 # 格子に入れるとき、区間の点をこれだけ(度。約100m)広げて、格子の境の近くを取りこぼさないようにする
@@ -443,8 +445,18 @@ def build(ways: list[dict], shapes: dict[int, shapely.Geometry], wiki: dict | No
             route_len[k]["major" if seg["_major"] else "general"] += length
 
     # リレーションのない道だけでできた短い路線は除く
-    drop = {k for k, c in route_len.items() if k not in rel_routes and sum(c.values()) < MIN_LOOSE_ROUTE}
-    print(f"  短い切れ端として除いた路線: {len(drop)}", file=sys.stderr)
+    def short_ok(key: str) -> bool:
+        """短くても本物とみなせる路線(停車場線の名前が付いている、または Wikipedia の県道一覧に載っている)"""
+        code, ref = key.split("-")
+        if any(STATION_ROUTE.search(n) for n in (*rel_names[key], *way_names[key])):
+            return True
+        return bool(wiki) and ref in (wiki.get(code) or {})
+
+    short = {k for k, c in route_len.items() if k not in rel_routes and sum(c.values()) < MIN_LOOSE_ROUTE}
+    drop = {k for k in short if not short_ok(k)}
+    kept_short = sorted(short - drop, key=lambda k: tuple(map(int, k.split("-"))))
+    print(f"  短い切れ端として除いた路線: {len(drop)} / 短くても残した路線(停車場線・一覧にあり): {len(kept_short)}"
+          f" {kept_short[:60]}", file=sys.stderr)
     weak_only = {k for k in route_len if k not in strong_routes}
     print(f"  市町村道とみなして除いた路線: 番号が4桁 {len(big_refs)} / tertiary の ref だけ {len(weak_only)}"
           f" ({sum(sum(route_len[k].values()) for k in weak_only - drop) / 1000:.0f}km)", file=sys.stderr)
