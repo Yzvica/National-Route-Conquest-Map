@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -9,7 +9,7 @@ process.env.RECORD_FILE = join(mkdtempSync(join(tmpdir(), "kokudo-")), "record.j
 process.env.LOGS_DIR = mkdtempSync(join(tmpdir(), "kokudo-logs-"));
 process.env.RAW_LOG_DIR = mkdtempSync(join(tmpdir(), "kokudo-raw-"));
 process.env.JUDGE_WORKER = ""; // サーバーでの判定は server/judge.test.mjs で確かめる
-const { createApp, dedupeLogs, mergeRecord } = await import("./server.mjs");
+const { createApp, dedupeLogs, mergeRecord, JUDGE_REV } = await import("./server.mjs");
 
 describe("mergeRecord", () => {
   it("区間ごとに大きい方を残し、ログは足す", () => {
@@ -93,6 +93,16 @@ describe("/api/record", () => {
 
     await fetch(base, { method: "DELETE" });
     expect(await (await fetch(base)).json()).toEqual({ coverage: {}, dates: {}, logs: [], declared: {}, trips: {} });
+  });
+  it("ブラウザで全部判定し直した結果(?rejudged=1)なら、判定のしかたの版を書く", async () => {
+    const revFile = join(dirname(process.env.RECORD_FILE), "judge_rev.json");
+    rmSync(revFile, { force: true });
+    const put = (q) => fetch(`${base}${q}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ coverage: { a: 1 }, logs: [] }) });
+    expect((await put("")).status).toBe(200);
+    expect(existsSync(revFile)).toBe(false);
+    expect((await put("?rejudged=1")).status).toBe(200);
+    expect(JSON.parse(readFileSync(revFile, "utf8")).rev).toBe(JUDGE_REV);
+    expect(existsSync(join(dirname(process.env.RECORD_FILE), "backup"))).toBe(true);
   });
 });
 

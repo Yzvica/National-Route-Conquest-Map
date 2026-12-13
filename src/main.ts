@@ -34,6 +34,7 @@ import {
 } from "./map";
 import { roadColor } from "./roadSections";
 import { judgeLog, logDate, matchAll, parseTrackText, type JudgeData } from "./judge";
+import { browserJudgeRecommended, browserJudgeThreads, judgeInBrowser } from "./browserJudge";
 import { REGIONS, prefName } from "./prefs";
 import { comparePrefRefs, mergePrefData, prefFileName, prefRouteLabel, prefsOfTrack, splitPrefRef } from "./prefroads";
 import { isSplitIndex, openSplit } from "./splitData";
@@ -842,12 +843,11 @@ const judgeData = (): JudgeData => ({
 
 /**
  * ログを判定して記録に足す。save なら MiniPC にログも残す(あとで判定し直せるように)。
- * logEntry が false のときは読み込み履歴を増やさない(判定し直し用)。
- * replace なら、今の通った区間の記録を、これらのログで判定した結果で置き換える(前の判定の誤りを消す)。
+ * logEntry が false のときは読み込み履歴を増やさない。
  */
 async function importFiles(
   files: File[],
-  opts: { save: boolean; logEntry: boolean; replace?: boolean; saved?: SavedLog[] } = { save: true, logEntry: true },
+  opts: { save: boolean; logEntry: boolean; saved?: SavedLog[] } = { save: true, logEntry: true },
 ) {
   if (!datasets.kokudo) return;
   if (expresswayReady) {
@@ -859,8 +859,6 @@ async function importFiles(
   const before = gameState();
   const passed = new Set<string>();
   const failed: string[] = [];
-  // 置き換えるときは、全部のログを判定し終えてからまとめて保存する
-  let pending = emptyRecord();
   for (const [i, file] of files.entries()) {
     status.textContent = `${file.name} を判定中…(${i + 1} / ${files.length})`;
     try {
@@ -873,8 +871,7 @@ async function importFiles(
       const logs = opts.logEntry ? [{ name: file.name, importedAt: new Date().toISOString(), points: track.length }] : [];
       const trips = new Map([[key, trip]]);
       const added = { coverage: result, dates, logs, declared: new Map(), trips };
-      if (opts.replace) pending = mergeRecord(pending, added);
-      else record = await store.add(added);
+      record = await store.add(added);
       for (const id of result.keys()) passed.add(id);
       showTrack(map, track);
       showDriveEvents(map, []);
@@ -882,20 +879,10 @@ async function importFiles(
       failed.push(`${file.name}: ${(e as Error).message}`);
     }
   }
-  let note = "";
-  if (opts.replace) {
-    // 読めなかったログがあると、その分の記録が消えてしまうので、置き換えずに足すだけにする
-    if (failed.length === 0) record = await store.replaceCoverage(pending);
-    else {
-      record = await store.add(pending);
-      note = "(読めないログがあったので、前の記録は消さずに足しました)";
-    }
-  }
   dropUnselectedPrefFiles();
   const ok = files.length - failed.length;
   status.textContent =
     `${ok} ファイルを読み込み、${passed.size} 区間を通過しました` +
-    note +
     (failed.length ? `(読めなかったもの: ${failed.join(" / ")})` : "");
   render();
   announce(before);
@@ -988,40 +975,145 @@ setInterval(() => {
   if (document.visibilityState === "visible") void checkJudge().then(importPending);
 }, 60_000);
 
+/** 判定し直すのをこの端末で行うか、MiniPC に任せるかを選んでもらう */
+function askRejudgeWhere(text: string, recommendHere: boolean): Promise<"here" | "server" | "cancel"> {
+  const dialog = $<HTMLDialogElement>("rejudge-dialog");
+  $("rejudge-text").textContent = text;
+  const here = $<HTMLButtonElement>("rejudge-here");
+  const server = $<HTMLButtonElement>("rejudge-server");
+  here.textContent = `この端末で判定${recommendHere ? "(速い)" : ""}`;
+  server.textContent = `MiniPC で判定${recommendHere ? "" : "(おすすめ)"}`;
+  here.classList.toggle("primary", recommendHere);
+  server.classList.toggle("primary", !recommendHere);
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  (recommendHere ? here : server).focus();
+  return new Promise((ok) =>
+    dialog.addEventListener("close", () => ok(dialog.returnValue === "here" || dialog.returnValue === "server" ? dialog.returnValue : "cancel"), { once: true }),
+  );
+}
+
+/** この端末で判定し直している最中か(二重に始めないため) */
+let rejudgingHere = false;
+
+/**
+ * 保存したログをすべてこの端末で(Web Worker を並べて)判定し直し、通った区間の記録を置き換える。
+ * 判定している間に MiniPC に届いたログも、最後に判定する
+ */
+async function rejudgeHere(saved: SavedLog[]) {
+  if (rejudgingHere) return;
+  rejudgingHere = true;
+  const store = await storePromise;
+  const threads = browserJudgeThreads();
+  const before = gameState();
+  const startedAt = Date.now();
+  let pending = emptyRecord();
+  const passed = new Set<string>();
+  const failed: string[] = [];
+  const seen = new Set<string>();
+  let done = 0;
+  const show = () => {
+    const sec = (Date.now() - startedAt) / 1000;
+    const left = done > 0 ? Math.round(((seen.size - done) * sec) / done / 60) : null;
+    status.textContent =
+      `この端末で判定し直しています…(${threads} 本並べて)${done} / ${seen.size}` +
+      (left !== null ? `・あと約 ${left} 分` : "") +
+      "。終わるまでこの画面を閉じないでください";
+  };
+  try {
+    let todo = saved;
+    while (todo.length) {
+      for (const l of todo) seen.add(l.id);
+      show();
+      await judgeInBrowser(
+        todo,
+        (id) => store.loadLog(id),
+        async (log, r) => {
+          const s = todo.find((l) => l.id === log.id);
+          // ログ一覧に出す日付と距離も直す(前に時刻を読み違えて 1970年になっていたものなど)
+          if (s && (s.date !== r.trip.date || s.m !== r.trip.m || s.start !== r.trip.start)) await store.setLogTrip(s.id, r.trip).catch(() => undefined);
+          const dates = new Map([...r.coverage.keys()].map((id) => [id, [r.day, r.day] as [string, string]]));
+          pending = mergeRecord(pending, { coverage: r.coverage, dates, logs: [], declared: new Map(), trips: new Map([[r.tripKey, r.trip]]) });
+          for (const id of r.coverage.keys()) passed.add(id);
+          done++;
+          show();
+        },
+        (log, message) => {
+          failed.push(`${log.name}: ${message}`);
+          done++;
+          show();
+        },
+        threads,
+      );
+      // 判定している間に保存されたログも判定する
+      const now = await store.listLogs().catch(() => [] as SavedLog[]);
+      todo = now.filter((l) => !seen.has(l.id));
+    }
+    // 読めなかったログがあると、その分の記録が消えてしまうので、置き換えずに足すだけにする
+    let note = "";
+    if (failed.length === 0 && seen.size > 0) record = await store.replaceCoverage(pending, { rejudged: true });
+    else {
+      record = await store.add(pending);
+      note = "(読めないログがあったので、前の記録は消さずに足しました)";
+    }
+    const min = ((Date.now() - startedAt) / 60000).toFixed(1);
+    status.textContent =
+      `この端末で判定し直しました: ${done - failed.length} 件を判定し、${passed.size} 区間を通過しました(${min} 分)` +
+      note +
+      (failed.length ? `(読めなかったもの: ${failed.join(" / ")})` : "");
+    render();
+    announce(before);
+    if (store.shared) void refreshLogs();
+  } catch (e) {
+    status.textContent = `判定し直した結果を保存できませんでした: ${(e as Error).message}`;
+  } finally {
+    rejudgingHere = false;
+  }
+}
+
 // MiniPC に保存してあるログをすべて判定し直す(高速道路のデータを足したあと・判定の方法を直したあとなど)
 $("rematch").addEventListener("click", async () => {
+  if (rejudgingHere) return;
   const store = await storePromise;
   const saved = await store.listLogs();
   if (saved.length === 0) {
     status.textContent = "保存してあるログがまだありません(これから読み込むログは保存されます)";
     return;
   }
-  const unsaved = record.logs.length > saved.length ? `\n記録上は ${record.logs.length} 回読み込んでいるので、保存していないログがあるかもしれません。` : "";
-  if (
-    !confirm(
-      `保存してある ${saved.length} 件のログで判定し直し、通った区間の記録を作り直します。` +
-        `前の判定の誤り(交差した道路を走ったことにしていたなど)は消えますが、` +
-        `保存していないログ(ログを残す前に読み込んだものなど)で付いた記録も消えます。${unsaved}\n` +
-        `今の記録は MiniPC の data/backup に控えを残します。` +
-        (serverJudge ? "判定は MiniPC で行うので、始めたあとはこの画面を閉じてもかまいません。" : "判定し終わるまでこの画面を開いておいてください。") +
-        `\nよろしいですか?`,
-    )
-  )
+  const st = serverJudge ? await store.judgeStatus().catch(() => null) : null;
+  if (st?.running?.kind === "rejudge" || st?.rejudgeQueued) {
+    status.textContent = "MiniPC で判定し直している最中です。終わってからもう一度押してください";
+    void checkJudge();
     return;
-  if (serverJudge) {
-    const st = await store.startRejudge();
-    if (st) {
-      status.textContent = "MiniPC で判定し直します…";
-      // すぐ終わって判定中の様子を見られなくても、結果は出す
-      watchedRun = st.running?.kind === "rejudge" ? st.running.startedAt : "rejudge";
-      await checkJudge();
-      return;
-    }
-    // サーバーで始められなければ、この画面で判定する
   }
-  const files: File[] = [];
-  for (const l of saved) files.push(new File([await store.loadLog(l.id)], l.name, { lastModified: Number(l.id.split("-")[0]) || Date.now() }));
-  await importFiles(files, { save: false, logEntry: false, replace: true, saved });
+  const unsaved = record.logs.length > saved.length ? `\n記録上は ${record.logs.length} 回読み込んでいるので、保存していないログがあるかもしれません。` : "";
+  const intro =
+    `保存してある ${saved.length} 件のログで判定し直し、通った区間の記録を作り直します。` +
+    `前の判定の誤り(交差した道路を走ったことにしていたなど)は消えますが、` +
+    `保存していないログ(ログを残す前に読み込んだものなど)で付いた記録も消えます。${unsaved}\n` +
+    `今の記録は MiniPC の data/backup に控えを残します。`;
+  if (serverJudge) {
+    const threads = browserJudgeThreads();
+    const where = await askRejudgeWhere(
+      intro +
+        `\n\nこの端末で判定すると ${threads} 本並べて判定します(終わるまでこの画面を開いておいてください)。` +
+        `MiniPC で判定すると 1 本ずつなので時間がかかりますが、始めたあとはこの画面を閉じてもかまいません。`,
+      browserJudgeRecommended(threads),
+    );
+    if (where === "cancel") return;
+    if (where === "server") {
+      const st = await store.startRejudge();
+      if (st) {
+        status.textContent = "MiniPC で判定し直します…";
+        // すぐ終わって判定中の様子を見られなくても、結果は出す
+        watchedRun = st.running?.kind === "rejudge" ? st.running.startedAt : "rejudge";
+        await checkJudge();
+        return;
+      }
+      // サーバーで始められなければ、この画面で判定する
+    }
+  } else if (!confirm(intro + "判定し終わるまでこの画面を開いておいてください。\nよろしいですか?")) return;
+  await rejudgeHere(saved);
 });
 
 $<HTMLInputElement>("file").addEventListener("change", async (ev) => {
