@@ -15,7 +15,12 @@ export interface CardLine {
   color: string;
   /** 記録が途切れた間(点線) */
   dashed?: boolean;
+  /** 新規開拓した区間(自分用の画像で、ほかの線より太く上に描く) */
+  fresh?: boolean;
 }
+
+/** 新規開拓した区間の色(経路の線の色と見分けやすい橙) */
+export const FRESH_COLOR = "#ff9100";
 
 /** 画像の文字の部分 */
 export interface CardInfo {
@@ -46,6 +51,8 @@ export interface CardExtras {
   events?: DriveEvent[][];
   /** 道の酔いやすさ ★ */
   roadStars?: number;
+  /** 地図に新規開拓の区間を強調して描いたか(凡例を出す) */
+  fresh?: boolean;
 }
 
 const WD = "日月火水木金土";
@@ -134,7 +141,8 @@ function eventRow(events: DriveEvent[][] | undefined): CardInfo["rows"] {
 
 /** 自分用に足す行と表 */
 function selfParts(x: CardExtras): Pick<CardInfo, "rows" | "table"> {
-  const rows = eventRow(x.events);
+  const rows: CardInfo["rows"] = x.fresh ? [{ color: FRESH_COLOR, text: "新しく走った道(新規開拓)" }] : [];
+  rows.push(...eventRow(x.events));
   if (x.roadStars !== undefined) rows.push({ text: `〰️ 道の酔いやすさ ${roadStars(x.roadStars)}` });
   return { rows, table: roadKmTable(x.roadKm) };
 }
@@ -261,7 +269,7 @@ export async function renderRouteMap(
   const tiles = TILE_URLS[opts.basemap ?? "pale"] ?? TILE_URLS.pale;
   const feature = (l: CardLine) => ({
     type: "Feature" as const,
-    properties: { color: l.color, dashed: !!l.dashed },
+    properties: { color: l.color, dashed: !!l.dashed, fresh: !!l.fresh },
     geometry: { type: "LineString" as const, coordinates: l.coords },
   });
   const width = Math.max(opts.width, opts.height) >= 500 ? 4 : 3;
@@ -286,8 +294,12 @@ export async function renderRouteMap(
         { id: "casing", type: "line", source: "lines", filter: ["!", ["get", "dashed"]], layout: { "line-cap": "round", "line-join": "round" },
           paint: { "line-color": "#ffffff", "line-width": width + 3, "line-opacity": 0.9 } },
         { id: "gap", type: "line", source: "lines", filter: ["get", "dashed"], paint: { "line-color": ["get", "color"], "line-width": width - 1, "line-dasharray": [2, 2] } },
-        { id: "line", type: "line", source: "lines", filter: ["!", ["get", "dashed"]], layout: { "line-cap": "round", "line-join": "round" },
+        { id: "line", type: "line", source: "lines", filter: ["all", ["!", ["get", "dashed"]], ["!", ["get", "fresh"]]], layout: { "line-cap": "round", "line-join": "round" },
           paint: { "line-color": ["get", "color"], "line-width": width } },
+        { id: "fresh-casing", type: "line", source: "lines", filter: ["get", "fresh"], layout: { "line-cap": "round", "line-join": "round" },
+          paint: { "line-color": "#ffffff", "line-width": width + 7 } },
+        { id: "fresh", type: "line", source: "lines", filter: ["get", "fresh"], layout: { "line-cap": "round", "line-join": "round" },
+          paint: { "line-color": ["get", "color"], "line-width": width + 3 } },
         { id: "marks", type: "circle", source: "marks", paint: { "circle-radius": 6, "circle-color": ["get", "color"], "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } },
       ],
     },
