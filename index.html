@@ -48,6 +48,17 @@
       <section id="detail" hidden></section>
       <!-- スマホ: 一覧と詳細の枠のつまみ(ドラッグで高さを変える。PC では出さない) -->
       <div id="sheet-handle"><span class="grip" aria-hidden="true"></span><button id="sheet-toggle" type="button">🗺 地図を広く</button></div>
+      <!-- 保存したログで判定し直すとき、この端末で判定するか MiniPC に任せるかを選ぶ -->
+      <dialog id="rejudge-dialog">
+        <form method="dialog">
+          <p id="rejudge-text"></p>
+          <div class="rejudge-buttons">
+            <button id="rejudge-here" type="submit" value="here">この端末で判定</button>
+            <button id="rejudge-server" type="submit" value="server">MiniPC で判定</button>
+            <button type="submit" value="cancel">やめる</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="game">
         <div class="game-head">
           <div id="game-tabs" class="tabs" role="tablist">

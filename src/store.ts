@@ -73,7 +73,8 @@ export interface RecordStore {
    * 通った区間(coverage・dates)を次の記録で置き換え、ほかのもの(ログの履歴・自己申告・走行距離)は足す。
    * 保存したログで判定し直したとき、前の判定の誤りを消すのに使う
    */
-  replaceCoverage(next: Record): Promise<Record>;
+  /** rejudged は保存したログを全部判定し直した結果(MiniPC はいまの判定のしかたの版を覚えて、起動時に判定し直さない) */
+  replaceCoverage(next: Record, opts?: { rejudged?: boolean }): Promise<Record>;
   clear(): Promise<void>;
   /** 走行ログそのものを残す(MiniPC のときだけ。あとで判定し直すため)。trip は一覧に出す日付と距離 */
   saveLog(name: string, text: string, trip?: Trip): Promise<void>;
@@ -278,13 +279,19 @@ class ServerStore implements RecordStore {
     return toRecord(await res.json());
   }
 
-  async replaceCoverage(next: Record) {
-    const res = await fetch(API, {
+  async replaceCoverage(next: Record, opts?: { rejudged?: boolean }) {
+    const res = await fetch(opts?.rejudged ? `${API}?rejudged=1` : API, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(toJson(next)),
     });
-    if (!res.ok) throw new Error(`記録を保存できませんでした(${res.status})`);
+    if (!res.ok) {
+      const msg = await res
+        .json()
+        .then((j: { error?: string }) => j.error)
+        .catch(() => undefined);
+      throw new Error(msg ?? `記録を保存できませんでした(${res.status})`);
+    }
     return toRecord(await res.json());
   }
 

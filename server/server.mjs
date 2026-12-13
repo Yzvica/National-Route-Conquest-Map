@@ -1207,8 +1207,13 @@ export function rejudgeIfOutdated() {
   if (savedJudgeRev() >= JUDGE_REV || listLogs().length === 0) return false;
   if (!startRejudge()) return false;
   // 判定し直しのあとに、版を書く(失敗したログがあっても、足せた分は足しているので、毎回やり直さない)
-  void enqueue(() => writeFileSync(JUDGE_REV_FILE, JSON.stringify({ rev: JUDGE_REV, at: new Date().toISOString() }) + "\n"));
+  void enqueue(writeJudgeRev);
   return true;
+}
+
+/** いまの判定のしかたの版で、保存したログを判定し直したことを書く */
+function writeJudgeRev() {
+  writeFileSync(JUDGE_REV_FILE, JSON.stringify({ rev: JUDGE_REV, at: new Date().toISOString() }) + "\n");
 }
 let queue = Promise.resolve();
 
@@ -1601,11 +1606,19 @@ export function createApp() {
         }
         // 保存したログで判定し直した結果で、通った区間(coverage・dates)を置き換える。
         // 判定の誤り(交差した道路を走ったことにしていたなど)を消すため。ほかの記録は POST と同じく足す
+        // ?rejudged=1 は、ブラウザで保存したログを全部判定し直した結果(判定のしかたの版を覚えて、起動時に判定し直さない)
         if (req.method === "PUT") {
+          // MiniPC で判定し直している最中に置き換えると、あとで MiniPC の結果に上書きされるので受けない
+          if (judge.running?.kind === "rejudge" || judge.rejudgeQueued)
+            return json(res, 409, { error: "MiniPC で判定し直している最中なので、記録を置き換えませんでした。終わってからもう一度判定し直してください" });
+          const body = JSON.parse(await readBody(req));
           const cur = loadRecord();
           backupRecord();
-          const merged = mergeRecord({ ...cur, coverage: {}, dates: {} }, JSON.parse(await readBody(req)));
+          const merged = mergeRecord({ ...cur, coverage: {}, dates: {} }, body);
           saveRecord(merged);
+          if (url.searchParams.get("rejudged") === "1") writeJudgeRev();
+          // ほかに開いている画面にも読み直してもらう
+          judge.rev++;
           return json(res, 200, merged);
         }
         if (req.method === "DELETE") {
