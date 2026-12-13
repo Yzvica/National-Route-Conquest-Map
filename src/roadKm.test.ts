@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { roadKm, roadKmBase, sumRoadKm } from "./roadKm";
+import { newRoadLines, roadKm, roadKmBase, sumRoadKm } from "./roadKm";
 import type { PassDates } from "./store";
 import type { DatasetKind, RouteData, Segment } from "./types";
 
@@ -60,6 +60,13 @@ describe("道路の種類ごとの距離", () => {
       ["kokudo", 1000],
       ["prefroad", 1400],
     ]);
+  });
+
+  it("新規開拓の区間の形は、実際に通った側だけ。同じ日の前のログで通った所は除く", () => {
+    const ids = (lines: [number, number][][]) => lines.length;
+    // k2・k3・up・p1・p2(県境で1回) = 5本。下り(down)は通っていないので描かない
+    expect(ids(newRoadLines(base, []))).toBe(5);
+    expect(ids(newRoadLines(base, [new Set(["k3", "down"])]))).toBe(3);
   });
 
   it("何本ものログを足す。1本でも新規開拓が分からなければ出さない", () => {

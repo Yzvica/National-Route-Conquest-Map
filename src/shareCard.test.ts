@@ -69,7 +69,8 @@ describe("まとめ画像", () => {
     expect(self.rows.map((r) => r.text)).toEqual(["⚠️ 急な操作 3 回(急ブレーキ 2・急ハンドル 1)", "〰️ 道の酔いやすさ ★★★☆☆"]);
     expect(self.tiles.map((t) => t.label)).toContain("運転評価");
     expect(self.footer).toContain("1.50%");
-    const share = logCardInfo(log, stats, null, { variant: "share", overall: 1.5, extras });
+    expect(logCardInfo(log, stats, null, { variant: "self", extras: { ...extras, fresh: true } }).rows[0]).toEqual({ color: "#ff9100", text: "新しく走った道(新規開拓)" });
+    const share = logCardInfo(log, stats, null, { variant: "share", overall: 1.5, extras: { ...extras, fresh: true } });
     expect(share.table).toBeUndefined();
     expect(share.rows).toEqual([]);
     expect(share.tiles.map((t) => t.label)).toEqual(["距離"]);

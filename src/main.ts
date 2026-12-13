@@ -46,8 +46,8 @@ import { initSheet, refreshSheet, setSheet, sheetState } from "./sheet";
 import { fetchVideos, setVideoUrl, videoAt, videosInRange, watchUrl, type Video } from "./videos";
 import { addTravelLayer, changeSessionMode, loadTravelTrips, loadTripDetail, PANEL_MODES, refreshTravelPanel, setTravelHooks, showOnlyTrips, travelModes, tripBounds, type ShowMode, type TravelTrip } from "./travel";
 import { addJourney, deleteJourney, fetchJourneys, includedItems, itemKey, journeyOf, setJourneyExclude, loadPeriod, makePeriod, periodItems, savePeriod, type Journey, type Period, type PeriodItem } from "./period";
-import { carColor, composeCard, cardFileName, logCardInfo, mergeRoutes, openCardModal, periodCardInfo, renderRouteMap, tripLines, type CardInfo, type CardLine, type CardVariant } from "./shareCard";
-import { roadKm, roadKmBase, sumRoadKm, type RoadKm, type RoadKmBase } from "./roadKm";
+import { carColor, composeCard, FRESH_COLOR, cardFileName, logCardInfo, mergeRoutes, openCardModal, periodCardInfo, renderRouteMap, tripLines, type CardInfo, type CardLine, type CardVariant } from "./shareCard";
+import { newRoadLines, roadKm, roadKmBase, sumRoadKm, type RoadKm, type RoadKmBase } from "./roadKm";
 import { REFERENCE_CATS, SEPARATE_CATS, applyDeclared, computeStats, effectiveCoverage, percent, type Progress } from "./stats";
 import { emptyRecord, exportBackup, importBackup, mergeRecord, openStore, type DriveEval, type DriveEvent, type DriveWeather, type JudgeRun, type Record, type SavedLog } from "./store";
 import {
@@ -1546,21 +1546,33 @@ async function logCovIds(l: SavedLog): Promise<Set<string> | null> {
  * 同じ日にこのログより前に走ったログで通った区間を除く(前のログを読めなければ新規開拓は出さない)
  */
 async function logRoadKm(id: string, track: TrackPoint[]): Promise<RoadKm[] | null> {
+  const r = await logEarlier(id, track);
+  return r && roadKm(r.base, r.earlier);
+}
+
+/** 新規開拓した区間の形(自分用のまとめ画像で強調する)。分からなければ空 */
+async function logNewLines(id: string, track: TrackPoint[]): Promise<[number, number][][]> {
+  const r = await logEarlier(id, track).catch(() => null);
+  return r?.earlier ? newRoadLines(r.base, r.earlier) : [];
+}
+
+/** ログの距離の集計と、同じ日にこのログより前に走ったログで通った区間(読めないログがあれば null) */
+async function logEarlier(id: string, track: TrackPoint[]): Promise<{ base: RoadKmBase; earlier: Set<string>[] | null } | null> {
   if (!(await logRoutes(id, track))) return null;
   const base = roadKmBaseCache.get(id);
   if (!base) return null;
-  if (!base.candidates.length) return roadKm(base, []);
+  if (!base.candidates.length) return { base, earlier: [] };
   const log = savedLogs?.find((l) => l.id === id);
-  if (!log) return roadKm(base, null);
+  if (!log) return { base, earlier: null };
   const day = log.date ?? logTrip(id, log.name, track).date;
   const earlier = (savedLogs ?? []).filter((l) => l.id !== id && l.date === day && logOrder(l) < logOrder(log));
   const sets: Set<string>[] = [];
   for (const l of earlier) {
     const ids = await logCovIds(l).catch(() => null);
-    if (!ids) return roadKm(base, null);
+    if (!ids) return { base, earlier: null };
     sets.push(ids);
   }
-  return roadKm(base, sets);
+  return { base, earlier: sets };
 }
 
 /** 読み込んだ天気(ログ ID → 天気。取れなければ null) */
@@ -1739,20 +1751,28 @@ const CARD_VARIANTS: { id: CardVariant; label: string; suffix: string }[] = [
   { id: "self", label: "自分用(詳しく)", suffix: "_自分用" },
 ];
 
-/** 地図と文字をまとめて画像にして、枠に出す。共有用と自分用の2枚を作り、地図は1回だけ描く */
+/**
+ * 地図と文字をまとめて画像にして、枠に出す。共有用と自分用の2枚を作る。
+ * fresh(新規開拓した区間)があれば、自分用の地図だけそれを強調して描き直す。なければ地図は1回だけ描く
+ */
 async function finishCard(
   modal: ReturnType<typeof openCardModal>,
   lines: CardLine[],
   info: (variant: CardVariant) => CardInfo,
   markers?: { at: [number, number]; color: string }[],
+  fresh: [number, number][][] = [],
 ) {
   modal.status("地図を描いています…");
   const img = await renderRouteMap(lines, { width: 540, height: 560, markers });
   if (modal.closed) return;
+  const selfImg = fresh.length
+    ? await renderRouteMap([...lines, ...fresh.map((coords) => ({ coords, color: FRESH_COLOR, fresh: true }))], { width: 540, height: 560, markers })
+    : img;
+  if (modal.closed) return;
   modal.showVariants(
     CARD_VARIANTS.map((v) => {
       const i = info(v.id);
-      return { id: v.id, label: v.label, canvas: composeCard(img, i), fileName: cardFileName(i.title, v.suffix) };
+      return { id: v.id, label: v.label, canvas: composeCard(v.id === "self" ? selfImg : img, i), fileName: cardFileName(i.title, v.suffix) };
     }),
   );
 }
@@ -1773,15 +1793,16 @@ async function makeLogCard(id: string) {
     const stats = logDetail?.log.id === id && logDetail.stats ? logDetail.stats : tripStats(track);
     modal.status("道路の種類ごとの距離を調べています…");
     const km = await logRoadKm(id, track).catch(() => null);
+    const fresh = await logNewLines(id, track);
     const ev = log.score !== undefined ? await getEval(id) : null;
     if (modal.closed) return;
-    const extras = { roadKm: km, ...(ev ? { events: [ev.events] } : {}), ...(ev?.road ? { roadStars: ev.road.stars } : {}) };
+    const extras = { roadKm: km, fresh: fresh.length > 0, ...(ev ? { events: [ev.events] } : {}), ...(ev?.road ? { roadStars: ev.road.stars } : {}) };
     const overall = kokudoOverall();
     const coords = thinTrack(track);
     await finishCard(modal, [{ coords, color: carColor() }], (variant) => logCardInfo(log, stats, routes, { variant, overall, extras }), [
       { at: coords[0], color: "#2e7d32" },
       { at: coords[coords.length - 1], color: "#d32f2f" },
-    ]);
+    ], fresh);
   } catch (e) {
     modal.status(`画像を作れませんでした: ${(e as Error).message}`);
   }
@@ -1799,6 +1820,7 @@ async function makeListCard() {
     const lists: PassedRoute[][] = [];
     const kms: RoadKm[][] = [];
     const events: DriveEvent[][] = [];
+    const fresh: [number, number][][] = [];
     let known = true;
     let kmKnown = true;
     for (const [n, l] of cars.entries()) {
@@ -1812,6 +1834,7 @@ async function makeListCard() {
         if (!periodTracks.get(l.id)?.coords.length) periodTracks.set(l.id, { coords: thinTrack(track), start: track.find((p) => p.time !== undefined)?.time });
         routes ??= await logRoutes(l.id, track);
         km = await logRoadKm(l.id, track);
+        fresh.push(...(await logNewLines(l.id, track)));
       } catch {
         // 読めないログは線も道路も入れない
       }
@@ -1835,7 +1858,7 @@ async function makeListCard() {
     const overall = kokudoOverall();
     // 1本でも調べられなかったら、種類ごとの距離の表は出さない(足りない合計を出さないように)
     const roadKmSum = kmKnown && kms.length ? sumRoadKm(kms) : null;
-    const extras = { roadKm: roadKmSum, ...(events.length ? { events } : {}) };
+    const extras = { roadKm: roadKmSum, fresh: fresh.length > 0, ...(events.length ? { events } : {}) };
     const info = (variant: CardVariant) =>
       periodCardInfo({
         variant,
@@ -1847,7 +1870,7 @@ async function makeListCard() {
         routes: lists.length || !cars.length ? mergeRoutes(lists) : known ? [] : null,
         overall,
       });
-    await finishCard(modal, lines, info);
+    await finishCard(modal, lines, info, undefined, fresh);
   } catch (e) {
     modal.status(`画像を作れませんでした: ${(e as Error).message}`);
   }

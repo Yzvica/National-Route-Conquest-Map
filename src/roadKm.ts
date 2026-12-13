@@ -20,6 +20,8 @@ export interface NewCandidate {
   id: string;
   pair?: string;
   m: number;
+  /** 区間の形。このログで実際に通った側だけ(上下線の反対側は距離にだけ入れ、地図には描かない) */
+  coords?: [number, number][];
 }
 
 /** ログ1本の判定結果からの集計(同じ日の前のログを引く前) */
@@ -54,7 +56,8 @@ export function roadKmBase(cov: Coverage, sets: [DatasetKind, RouteData][], date
       const m = s.len * segmentWeight(s) * r;
       driven.set(kind, (driven.get(kind) ?? 0) + m);
       if (day && firstDateOf(dates, s.id, s.pair) === day) {
-        candidates.push({ kind, id: s.id, ...(s.pair ? { pair: s.pair } : {}), m });
+        const drove = (cov.get(s.id) ?? 0) > 0;
+        candidates.push({ kind, id: s.id, ...(s.pair ? { pair: s.pair } : {}), m, ...(drove ? { coords: s.coords as [number, number][] } : {}) });
       }
     }
   }
@@ -79,6 +82,13 @@ export function roadKm(base: RoadKmBase, earlier: Set<string>[] | null): RoadKm[
     if (m < 1 && !newM) return [];
     return [{ kind, m, ...(newM !== undefined ? { newM } : {}) }];
   });
+}
+
+/** 新規開拓した区間の形(まとめ画像の地図で強調する)。earlier は roadKm と同じ */
+export function newRoadLines(base: RoadKmBase, earlier: Set<string>[]): [number, number][][] {
+  return base.candidates.flatMap((c) =>
+    c.coords && !earlier.some((e) => e.has(c.id) || (c.pair !== undefined && e.has(c.pair))) ? [c.coords] : [],
+  );
 }
 
 /** 何本ものログの分を種類ごとに足す(新規開拓は、どれか1本でも調べられなかったら出さない) */
