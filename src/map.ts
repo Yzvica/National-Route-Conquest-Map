@@ -231,6 +231,8 @@ export function addMapControls(map: maplibregl.Map, notify: (lines: string[]) =>
   // 右上は詳細の枠と重なるので右下に置く
   map.addControl(new BasemapControl(), "bottom-right");
   map.addControl(new GoogleAttribution(), "bottom-left");
+  // 縮尺(物差し)。左下に積むものは後から足したものが上に来るので、著作権表示の上に出る
+  map.addControl(new maplibregl.ScaleControl({ maxWidth: 100, unit: "metric" }), "bottom-left");
   void checkGoogle(map);
   if (!window.isSecureContext || !("geolocation" in navigator)) {
     map.addControl(new NoGeolocateControl(notify), "bottom-right");

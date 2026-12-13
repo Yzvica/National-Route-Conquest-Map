@@ -243,6 +243,12 @@ button.link { padding: 1px 8px; font-size: 12px; }
 }
 .google-attrib[hidden] { display: none; }
 .google-attrib .google-logo { font-weight: 700; color: #5f6368; }
+/* 縮尺(地図左下)。航空写真の上でも読めるよう、うすい下地を敷く(アプリの縮尺と同じ考え) */
+#map .maplibregl-ctrl-scale {
+  padding: 1px 6px; border: 2px solid #333; border-top: 0; border-radius: 0 0 3px 3px;
+  background: rgba(255, 255, 255, 0.8); color: #333; font-size: 11px; line-height: 15px;
+  pointer-events: none;
+}
 /* 旅の記録(電車・飛行機など)の表示を切り替えるボタン(地図右下) */
 .travel-ctrl { position: relative; }
 .travel-ctrl .travel-toggle { width: 29px; height: 29px; font-size: 13px; font-weight: 700; color: #999; }
