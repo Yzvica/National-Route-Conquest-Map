@@ -5,6 +5,8 @@ import { driveEvalView, esc, km, num, sortLogs } from "./gameView";
 import type { DriveEval, DriveWeather, SavedLog } from "./store";
 import { includedItems, journeyOf, periodList, showBox, tripRow, periodSummary, shortPeriod, type Journey, type Period, type PeriodItem } from "./period";
 import { DEFAULT_OPTIONS } from "./matcher";
+import type { RoadKm } from "./roadKm";
+import { effectiveCoverage, segmentWeight } from "./stats";
 import { trackLength } from "./trips";
 import { describeTrip, PANEL_MODES, tripDay, type ShowMode, type TravelTrip } from "./travel";
 import { DATASET_LABELS, type Coverage, type DatasetKind, type RouteData, type TrackPoint } from "./types";
@@ -110,7 +112,7 @@ function altitudes(timed: (TrackPoint & { time: number })[]): Pick<TripStats, "a
   return { alts, minAltM: min, maxAltM: max };
 }
 
-/** そのログで通った路線と距離(m)。距離は区間の長さ × 通った割合 */
+/** そのログで通った路線と距離(m)。距離は区間の長さ × 通った割合(上下線の分かれた道は1本ぶん) */
 export interface PassedRoute {
   kind: DatasetKind;
   ref: string;
@@ -127,10 +129,12 @@ export function passedRoutes(
   const out: PassedRoute[] = [];
   for (const [kind, d] of datasets) {
     const byRef = new Map<string, number>();
+    // 上下線の分かれた道は、片側だけ走っても並んだ両側が判定に入っても、道の長さ1本ぶんにする
+    const eff = effectiveCoverage(d, coverage);
     for (const s of d.segments) {
-      const r = coverage.get(s.id);
+      const r = eff.get(s.id);
       if (!r) continue;
-      for (const ref of s.routes) byRef.set(ref, (byRef.get(ref) ?? 0) + s.len * r);
+      for (const ref of s.routes) byRef.set(ref, (byRef.get(ref) ?? 0) + s.len * segmentWeight(s) * r);
     }
     for (const [ref, m] of byRef) if (m >= 100) out.push({ kind, ref, name: name(kind, ref, d), m });
   }
@@ -284,6 +288,8 @@ export interface LogDetail {
   weather?: DriveWeather | null;
   /** 通った路線。調べている間は undefined、道路データがなければ null */
   routes?: PassedRoute[] | null;
+  /** 道路の種類ごとの走った距離と新規開拓。調べている間は undefined、道路データがなければ null */
+  roadKm?: RoadKm[] | null;
   /** 移動手段を直している途中 */
   modeBusy?: boolean;
   /** このログの時間帯が入っている車載動画(YouTube) */
@@ -503,7 +509,20 @@ export function logDetailPanel(d: LogDetail, nav: LogNav = { count: 0, folded: f
     ${chart ? `<h3>速度 <span class="muted">(km/h${events.length ? "・縦線は出来事" : ""})</span></h3>${chart}` : ""}
     ${s.start !== undefined ? `<h3>天気</h3>${weatherView(d.weather)}` : ""}
     ${evalPart}
-    <h3>通った道路</h3>${routes}`;
+    <h3>通った道路</h3>${roadKmView(d.routes, d.roadKm)}${routes}`;
+}
+
+/** 道路の種類ごとの走った距離と新規開拓の表 */
+export function roadKmView(routes: PassedRoute[] | null | undefined, list: RoadKm[] | null | undefined): string {
+  if (!routes?.length) return "";
+  if (list === undefined) return `<p class="muted">道路の種類ごとの距離を調べています…</p>`;
+  if (!list?.length) return "";
+  const known = list.every((k) => k.newM !== undefined);
+  return `<table class="table road-km"><thead><tr><th>道路の種類</th><th>走った距離</th>${known ? "<th>新規開拓</th>" : ""}</tr></thead>
+    <tbody>${list
+      .map((k) => `<tr><td>${DATASET_LABELS[k.kind]}</td><td>${km(k.m)} km</td>${known ? `<td>${km(k.newM ?? 0)} km</td>` : ""}</tr>`)
+      .join("")}</tbody></table>
+    <p class="muted">新規開拓は、このログで初めて通った距離です(振り返りの開拓距離と同じ数え方で、上下線のある道はどちらかを走れば両方。同じ日の前のログで通った所は除く)。点線国道・旧道は入れていません。</p>`;
 }
 
 /**

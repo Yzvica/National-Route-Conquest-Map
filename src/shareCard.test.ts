@@ -40,6 +40,40 @@ describe("まとめ画像", () => {
     expect(info.tiles.map((t) => `${t.label}=${t.value}`)).toEqual(["合計の距離=200", "運転=150", "運転評価の平均=85", "通った国道=1"]);
     expect(info.rows.map((r) => r.text)).toEqual(["🚗 運転 2本・150 km", "🚆 電車 1回・50 km"]);
     expect(info.footer).toContain("12.35%");
+    // 共有用は点数と制覇率を出さない
+    const share = periodCardInfo({ variant: "share", title: "🧳 九州旅行", from: "2026-11-07", to: "2026-11-09", items, routes: [], overall: 12.345 });
+    expect(share.tiles.map((t) => t.label)).toEqual(["合計の距離", "運転"]);
+    expect(share.footer).toBe("国道制覇マップ");
+  });
+
+  it("自分用は道路の種類ごとの距離の表と急な操作の回数を足す。共有用には出さない", () => {
+    const log = { id: "a", name: "a.gpx", size: 1, date: "2026-11-07", m: 42_000, score: 76.4 };
+    const stats = { m: 42_000, speeds: [] };
+    const ev = (kind: string) => ({ kind, type: "", value: 0.4, unit: "G", t_unix: 0, lat: 0, lon: 0, kmh: 40 });
+    const extras = {
+      roadKm: [
+        { kind: "expressway" as const, m: 12_340, newM: 0 },
+        { kind: "kokudo" as const, m: 20_000, newM: 3_210 },
+      ],
+      events: [[ev("急ブレーキ"), ev("急ハンドル"), ev("急ブレーキ")]],
+      roadStars: 3,
+    };
+    const self = logCardInfo(log, stats, null, { variant: "self", overall: 1.5, extras });
+    expect(self.table).toEqual({
+      head: ["道路の種類", "走った距離", "新規開拓"],
+      rows: [
+        ["高速道路", "12.3 km", "0 km"],
+        ["国道", "20 km", "3.2 km"],
+      ],
+    });
+    expect(self.rows.map((r) => r.text)).toEqual(["⚠️ 急な操作 3 回(急ブレーキ 2・急ハンドル 1)", "〰️ 道の酔いやすさ ★★★☆☆"]);
+    expect(self.tiles.map((t) => t.label)).toContain("運転評価");
+    expect(self.footer).toContain("1.50%");
+    const share = logCardInfo(log, stats, null, { variant: "share", overall: 1.5, extras });
+    expect(share.table).toBeUndefined();
+    expect(share.rows).toEqual([]);
+    expect(share.tiles.map((t) => t.label)).toEqual(["距離"]);
+    expect(share.footer).toBe("国道制覇マップ");
   });
 
   it("1本のログのまとめ(時刻は日本時間)", () => {
