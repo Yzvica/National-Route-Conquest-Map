@@ -43,7 +43,7 @@ export interface DatasetSummary {
 const ratioOf = (coverage: Coverage, id: string) => coverage.get(id) ?? 0;
 
 /** 区間を初めて通った日。上下線の組は反対側の日付も見る */
-function firstDateOf(dates: Map<string, PassDates>, id: string, pair?: string): string {
+export function firstDateOf(dates: Map<string, PassDates>, id: string, pair?: string): string {
   const a = dates.get(id)?.[0];
   const b = pair ? dates.get(pair)?.[0] : undefined;
   if (a && b) return a < b ? a : b;

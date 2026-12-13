@@ -1,12 +1,13 @@
 // ログタブの「まとめ画像」: 旅行(期間)や1本のログの経路を地図に描き、距離・通った国道などのサマリーを添えた1枚の画像を作る。
 // 画像はその場で作って見せるだけ(MiniPC には保存しない)。iPhone では長押しか「共有」で写真に保存できる
 import * as maplibregl from "maplibre-gl";
-import { km, num } from "./gameView";
+import { km, num, roadStars } from "./gameView";
 import type { PassedRoute, TripStats } from "./logView";
 import type { PeriodItem } from "./period";
-import type { SavedLog } from "./store";
+import type { RoadKm } from "./roadKm";
+import type { DriveEvent, SavedLog } from "./store";
 import { PANEL_MODES, TRIP_MODES, type ShowMode, type TravelTrip } from "./travel";
-import type { DatasetKind } from "./types";
+import { DATASET_LABELS, type DatasetKind } from "./types";
 
 /** 画像の地図に描く線 */
 export interface CardLine {
@@ -24,9 +25,27 @@ export interface CardInfo {
   tiles: { label: string; value: string; unit?: string }[];
   /** 手段ごとの内訳など(色の印つき) */
   rows: { color?: string; text: string }[];
+  /** 表(自分用の道路の種類ごとの距離など)。なければ出さない */
+  table?: { head: string[]; rows: string[][] };
   /** 通った道路(種別ごと) */
   routes: { label: string; count: number; names: string[] }[];
   footer: string;
+}
+
+/**
+ * まとめ画像の種類。share: 人に見せる用(点数・制覇率を出さない)、
+ * self: 自分の振り返り用(道路の種類ごとの距離・新規開拓・急な操作の回数などを足す)
+ */
+export type CardVariant = "share" | "self";
+
+/** 自分用に足すもの */
+export interface CardExtras {
+  /** 道路の種類ごとの走った距離と新規開拓 */
+  roadKm?: RoadKm[] | null;
+  /** 運転評価の出来事(急な操作)。評価のないログは入れない */
+  events?: DriveEvent[][];
+  /** 道の酔いやすさ ★ */
+  roadStars?: number;
 }
 
 const WD = "日月火水木金土";
@@ -93,8 +112,37 @@ const modeOf = (id: ShowMode) => PANEL_MODES.find((m) => m.id === id) ?? PANEL_M
 const itemMode = (it: PeriodItem): ShowMode => (it.kind === "log" ? "car" : it.trip.mode);
 const itemM = (it: PeriodItem) => (it.kind === "log" ? (it.log.m ?? 0) : it.trip.m);
 
+/** 道路の種類ごとの距離の表(走ったものがなければ undefined) */
+export function roadKmTable(list: RoadKm[] | null | undefined): CardInfo["table"] {
+  if (!list?.length) return undefined;
+  const known = list.every((k) => k.newM !== undefined);
+  return {
+    head: ["道路の種類", "走った距離", ...(known ? ["新規開拓"] : [])],
+    rows: list.map((k) => [DATASET_LABELS[k.kind], `${kmText(k.m)} km`, ...(known ? [`${kmText(k.newM ?? 0)} km`] : [])]),
+  };
+}
+
+/** 急な操作の回数の行。評価のあるログがなければ出さない */
+function eventRow(events: DriveEvent[][] | undefined): CardInfo["rows"] {
+  if (!events?.length) return [];
+  const counts = new Map<string, number>();
+  for (const e of events.flat()) counts.set(e.kind, (counts.get(e.kind) ?? 0) + 1);
+  const total = [...counts.values()].reduce((s, n) => s + n, 0);
+  const detail = [...counts].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join("・");
+  return [{ text: `⚠️ 急な操作 ${total} 回${detail ? `(${detail})` : ""}` }];
+}
+
+/** 自分用に足す行と表 */
+function selfParts(x: CardExtras): Pick<CardInfo, "rows" | "table"> {
+  const rows = eventRow(x.events);
+  if (x.roadStars !== undefined) rows.push({ text: `〰️ 道の酔いやすさ ${roadStars(x.roadStars)}` });
+  return { rows, table: roadKmTable(x.roadKm) };
+}
+
 /** 旅行(期間)や、チェックした何本かのログのまとめ */
 export function periodCardInfo(opts: {
+  variant?: CardVariant;
+  extras?: CardExtras;
   title: string;
   /** 期間(なければ items の日付から) */
   from?: string;
@@ -112,7 +160,8 @@ export function periodCardInfo(opts: {
   const cars = items.filter((i) => i.kind === "log");
   if (cars.length) tiles.push({ label: "運転", value: kmText(cars.reduce((s, i) => s + itemM(i), 0)), unit: "km" });
   const scored = cars.flatMap((i) => (i.kind === "log" && i.log.score !== undefined ? [i.log.score] : []));
-  if (scored.length) tiles.push({ label: "運転評価の平均", value: num(scored.reduce((s, x) => s + x, 0) / scored.length, 0), unit: "点" });
+  const self = opts.variant !== "share";
+  if (self && scored.length) tiles.push({ label: "運転評価の平均", value: num(scored.reduce((s, x) => s + x, 0) / scored.length, 0), unit: "点" });
   const kokudo = opts.routes?.filter((r) => r.kind === "kokudo").length;
   if (kokudo) tiles.push({ label: "通った国道", value: String(kokudo), unit: "路線" });
   const rows: CardInfo["rows"] = [];
@@ -122,35 +171,45 @@ export function periodCardInfo(opts: {
     const m2 = list.reduce((s, i) => s + itemM(i), 0);
     rows.push({ color: m.color, text: `${m.icon} ${m.label} ${list.length}${m.id === "car" ? "本" : "回"}・${kmText(m2)} km` });
   }
+  const extra = self ? selfParts(opts.extras ?? {}) : { rows: [] };
   return {
     title: opts.title,
     subtitle: from && to ? rangeLabel(from, to) : "",
     tiles: tiles.slice(0, 4),
-    rows,
+    rows: [...rows, ...extra.rows],
+    ...(extra.table ? { table: extra.table } : {}),
     routes: routeSections(opts.routes),
-    footer: footerText(opts.overall),
+    footer: footerText(self ? opts.overall : undefined),
   };
 }
 
 /** 1本の車のログのまとめ */
-export function logCardInfo(log: SavedLog, stats: TripStats, routes: PassedRoute[] | null, overall?: number): CardInfo {
+export function logCardInfo(
+  log: SavedLog,
+  stats: TripStats,
+  routes: PassedRoute[] | null,
+  opts: { variant?: CardVariant; overall?: number; extras?: CardExtras } = {},
+): CardInfo {
+  const self = opts.variant !== "share";
   const day = log.date;
   const time = stats.start !== undefined && stats.end !== undefined ? `${hmJst(stats.start)}〜${hmJst(stats.end)}` : "";
   const tiles: CardInfo["tiles"] = [{ label: "距離", value: kmText(stats.m), unit: "km" }];
   if (stats.movingMs !== undefined) tiles.push({ label: "走っていた時間", value: duration(stats.movingMs) });
   if (stats.avgKmh !== undefined) tiles.push({ label: "平均速度", value: num(stats.avgKmh, 0), unit: "km/h" });
-  if (log.score !== undefined) tiles.push({ label: "運転評価", value: num(log.score, 0), unit: "点" });
+  if (self && log.score !== undefined) tiles.push({ label: "運転評価", value: num(log.score, 0), unit: "点" });
   const rows: CardInfo["rows"] = [];
   if (stats.totalMs !== undefined) rows.push({ text: `⏱ かかった時間 ${duration(stats.totalMs)}${stats.maxKmh !== undefined ? `・最高 ${num(stats.maxKmh, 0)} km/h` : ""}` });
   const w = log.weather;
   if (w) rows.push({ text: `${w.icon} ${w.label}${w.tMin !== null && w.tMax !== null ? ` ${num(w.tMin, 0)}〜${num(w.tMax, 0)}℃` : ""}` });
+  const extra = self ? selfParts(opts.extras ?? {}) : { rows: [] };
   return {
     title: `🚗 ${day ? dayLabel(day, false) + "の" : ""}ドライブ`,
     subtitle: [day ? dayLabel(day) : "", time, log.name].filter(Boolean).join("・"),
     tiles,
-    rows,
+    rows: [...rows, ...extra.rows],
+    ...(extra.table ? { table: extra.table } : {}),
     routes: routeSections(routes),
-    footer: footerText(overall),
+    footer: footerText(self ? opts.overall : undefined),
   };
 }
 
@@ -383,6 +442,25 @@ export function composeCard(mapImage: CanvasImageSource & { width: number; heigh
       text(fit(ctx, r.text, W - PAD - x), x, y, 32);
     }
     if (info.rows.length) y += 24;
+    // 表(道路の種類ごとの距離)。1列めは左、数字の列は右にそろえる
+    if (info.table) {
+      const { head, rows } = info.table;
+      const numCols = head.length - 1;
+      const colW = 260;
+      const right = (i: number) => W - PAD - (numCols - 1 - i) * colW;
+      y += 28;
+      if (paint) {
+        ctx.fillStyle = C.line;
+        ctx.fillRect(PAD, y - 4, W - PAD * 2, 2);
+      }
+      y += 44;
+      head.forEach((h, i) => text(h, i === 0 ? PAD : right(i - 1), y, 26, C.muted, 400, i === 0 ? "left" : "right"));
+      for (const r of rows) {
+        y += 50;
+        r.forEach((c, i) => text(c, i === 0 ? PAD : right(i - 1), y, 34, C.fg, i === 0 ? 400 : 700, i === 0 ? "left" : "right"));
+      }
+      y += 16;
+    }
     // 通った道路(名前を札のように並べる)
     for (const sec of info.routes) {
       y += 28;
@@ -445,9 +523,27 @@ export interface CardModal {
   status(text: string): void;
   /** できた画像を出す */
   show(canvas: HTMLCanvasElement, fileName: string): void;
+  /** できた画像を何種類か出し、上のボタンで切り替えられるようにする(最後に選んだ種類を覚える) */
+  showVariants(list: { id: string; label: string; canvas: HTMLCanvasElement; fileName: string }[]): void;
   /** 閉じられたか(閉じたら作るのをやめる) */
   readonly closed: boolean;
 }
+
+const VARIANT_KEY = "nrcm:cardVariant:v1";
+const readVariant = () => {
+  try {
+    return localStorage.getItem(VARIANT_KEY);
+  } catch {
+    return null;
+  }
+};
+const writeVariant = (id: string) => {
+  try {
+    localStorage.setItem(VARIANT_KEY, id);
+  } catch {
+    // 保存できなくても切り替えはできる
+  }
+};
 
 /** 画像を出す枠を開く。保存・共有のボタンつき */
 export function openCardModal(): CardModal {
@@ -457,6 +553,7 @@ export function openCardModal(): CardModal {
   el.className = "card-modal";
   el.innerHTML = `<div class="card-box" role="dialog" aria-label="まとめ画像">
       <div class="card-head"><strong>まとめ画像</strong><span class="spacer"></span><button type="button" class="card-close" aria-label="閉じる">×</button></div>
+      <div class="card-variants" role="tablist" hidden></div>
       <p class="muted card-status">画像を作っています…</p>
       <div class="card-img"></div>
       <div class="card-actions" hidden>
@@ -478,6 +575,33 @@ export function openCardModal(): CardModal {
   document.addEventListener("keydown", onKey);
   document.body.appendChild(el);
   const q = <T extends HTMLElement>(s: string) => el.querySelector<T>(s)!;
+  /** 画像を出し、保存・共有のボタンをその画像にする */
+  let shown = 0;
+  const showOne = (canvas: HTMLCanvasElement, fileName: string) => {
+    // 切り替えを続けて押したときは、最後に選んだ画像だけを出す
+    const turn = ++shown;
+    canvas.toBlob((blob) => {
+      if (!blob || closed || turn !== shown) return;
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(blob);
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = "まとめ画像";
+      q(".card-img").replaceChildren(img);
+      q(".card-status").hidden = true;
+      const save = q<HTMLAnchorElement>(".card-save");
+      save.href = url;
+      save.download = fileName;
+      q(".card-actions").hidden = false;
+      q(".card-hint").hidden = false;
+      const file = new File([blob], fileName, { type: "image/png" });
+      const share = q<HTMLButtonElement>(".card-share");
+      if (navigator.canShare?.({ files: [file] })) {
+        share.hidden = false;
+        share.onclick = () => void navigator.share({ files: [file] }).catch(() => undefined);
+      }
+    }, "image/png");
+  };
   return {
     get closed() {
       return closed;
@@ -486,29 +610,29 @@ export function openCardModal(): CardModal {
       q(".card-status").textContent = text;
     },
     show(canvas, fileName) {
-      canvas.toBlob((blob) => {
-        if (!blob || closed) return;
-        url = URL.createObjectURL(blob);
-        const img = document.createElement("img");
-        img.src = url;
-        img.alt = "まとめ画像";
-        q(".card-img").replaceChildren(img);
-        q(".card-status").hidden = true;
-        const save = q<HTMLAnchorElement>(".card-save");
-        save.href = url;
-        save.download = fileName;
-        q(".card-actions").hidden = false;
-        q(".card-hint").hidden = false;
-        const file = new File([blob], fileName, { type: "image/png" });
-        const share = q<HTMLButtonElement>(".card-share");
-        if (navigator.canShare?.({ files: [file] })) {
-          share.hidden = false;
-          share.onclick = () => void navigator.share({ files: [file] }).catch(() => undefined);
-        }
-      }, "image/png");
+      showOne(canvas, fileName);
+    },
+    showVariants(list) {
+      if (closed || !list.length) return;
+      const box = q(".card-variants");
+      const pick = (id: string) => {
+        const v = list.find((x) => x.id === id) ?? list[0];
+        writeVariant(v.id);
+        for (const b of box.querySelectorAll<HTMLButtonElement>("button")) b.setAttribute("aria-selected", String(b.dataset.variant === v.id));
+        showOne(v.canvas, v.fileName);
+      };
+      box.innerHTML = list
+        .map((v) => `<button type="button" role="tab" data-variant="${v.id}">${v.label}</button>`)
+        .join("");
+      box.hidden = list.length < 2;
+      box.onclick = (e) => {
+        const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-variant]");
+        if (b) pick(b.dataset.variant!);
+      };
+      pick(readVariant() ?? list[0].id);
     },
   };
 }
 
 /** ファイル名に使えない文字を除く */
-export const cardFileName = (title: string) => `${title.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^[_🚗🧳]+/u, "") || "まとめ"}.png`;
+export const cardFileName = (title: string, suffix = "") => `${title.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^[_🚗🧳]+/u, "") || "まとめ"}${suffix}.png`;
