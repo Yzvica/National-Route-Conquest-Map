@@ -1,0 +1,47 @@
+# (一時的な試し。マージ前に消す)番号不明の道を Wikipedia の記事で当てられるか
+name: wiki-match-test
+on:
+  push:
+    branches: [claude/project-thread-ed1qjy]
+    paths: [.github/workflows/wiki-match-test.yml, scripts/wiki_match_gsi.py]
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 今日の日付
+        id: day
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: gsi/kanto.osm.pbf
+          key: kanto-osm-${{ steps.day.outputs.day }}
+          restore-keys: kanto-osm-
+      - name: 試す
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+          pip install osmium shapely
+          mkdir -p gsi && cd gsi
+          if [ ! -s kanto.osm.pbf ]; then
+            curl -fL --retry 2 --speed-limit 1000000 --speed-time 60 -sS -o kanto.osm.pbf https://download.geofabrik.de/asia/japan/kanto-latest.osm.pbf \
+              || curl -fL --retry 2 -sS -o kanto.osm.pbf https://download.openstreetmap.fr/extracts/asia/japan/kanto-latest.osm.pbf
+          fi
+          gh release download route-data -p routes.json -p prefroads.tar.gz --clobber
+          gh release download gsi-roads -p 'fill_*.json' --clobber
+          tar -xzf prefroads.tar.gz
+          osmium tags-filter kanto.osm.pbf r/admin_level=7 -o muni.osm.pbf
+          osmium tags-filter kanto.osm.pbf n/highway=traffic_signals n/junction n/railway=station,halt -o names.osm.pbf
+          osmium tags-filter kanto.osm.pbf w/highway=primary,secondary,tertiary,unclassified,residential,trunk -o hw.osm.pbf
+          for p in 13 14; do
+            python3 ../scripts/wiki_match_gsi.py --pref $p --prefroads-dir prefroads --routes routes.json \
+              --fill fill_$p.json --munis muni.osm.pbf --names names.osm.pbf --hw hw.osm.pbf --out match_$p.json
+          done
+          gh release upload gsi-roads match_*.json --clobber
