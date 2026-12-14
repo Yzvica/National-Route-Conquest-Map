@@ -47,6 +47,8 @@ const NO_STOP_SPAN = 1000;
 const SLOW_KMH = 10;
 /** ランプを通ったのに、乗り降りしていないとする */
 const RAMP = 40;
+/** はっきり通った出口のランプの上の点(10m おき)を、高速道路の上とする(本線との乗り換え SWITCH_NEAR より十分大きく) */
+const RAMP_ON = 5;
 /**
  * ランプのほとんどが下の道と重なっていて(道の真ん中から高架に上がるランプなど)、通ったのか下の道を走っただけか分からないとき。
  * あとで止まったか(信号)で決まるよう、乗り換え(SWITCH_NEAR)と止まったとき(STOP)の合計より小さくする
@@ -56,6 +58,17 @@ const RAMP_WEAK = 2.5;
 const RAMP_HIT = 0.7;
 /** 本線から離れた部分がこれより少ない(20m おきの点の数)出口のランプは、通ったか分からないので使わない */
 const RAMP_APART_MIN = 3;
+/**
+ * 出口のランプのうち、本線から許容幅(30m)以内だが、この距離(m)以上は横に離れている部分。
+ * ここは「ランプの線のほうが本線より近いログの点」が通ったときだけ、通ったとする。
+ * 本線にぴったり沿って分かれるランプ(府中スマート IC など、全体が本線から 30m 以内)も、乗り降りの手がかりにするため。
+ * GPS の横のずれ(数m)より十分大きくする
+ */
+const RAMP_BESIDE_MIN = 12;
+/** そのとき、ランプの線のほうが本線よりこの距離(m)以上近い点だけを数える(真ん中あたりの点はどちらか分からないので数えない) */
+const RAMP_BESIDE_MARGIN = 4;
+/** 本線・ランプからの距離を細かく測るための線の点の間隔(m) */
+const FINE_STEP = 5;
 /**
  * 出口のランプを降りてから入口のランプを上るまでがこの点の数(10m おき)以内で、その間に止まっていなければ、
  * 料金所や JCT・PA の中を通り抜けただけとみなす
@@ -151,12 +164,21 @@ export function classifyTrack(
   const expGrid = new PointGrid<{ dir: number; toll: boolean }>(cell);
   // 本線だけ(出口のランプを通ったかを、本線から離れた部分で確かめるときに使う)
   const mainGrid = new PointGrid<number>(cell);
+  // 本線の細かい点(本線から横に何m離れているかを測る)
+  const mainFine = new PointGrid<number>(cell);
   const addExp = (coords: LonLat[], toll: boolean, main: boolean) => {
     if (coords.length < 2 || !coords.some((p) => coarse.hasNear(p, COARSE))) return;
     for (const s of samplePointsWithDir(coords, SAMPLE_STEP)) {
       expGrid.add(s.p, { dir: s.dir, toll });
       if (main) mainGrid.add(s.p, s.dir);
     }
+    if (main) for (const s of samplePointsWithDir(coords, FINE_STEP)) mainFine.add(s.p, s.dir);
+  };
+  /** p から、向き dir(上り下りも区別)の本線までの距離(m)。cell m 以内になければ Infinity */
+  const mainDist = (p: LonLat, dir: number) => {
+    let best = Infinity;
+    for (const e of mainFine.near(p, cell)) if (Number.isNaN(e.v) || directedDiff(e.v, dir) <= maxAngle) best = Math.min(best, e.d);
+    return best;
   };
   for (const seg of expressway.segments) {
     if (nearTrack(seg.coords, seg.len)) addExp(seg.coords, seg.cats.includes("toll"), true);
@@ -204,6 +226,8 @@ export function classifyTrack(
   const costE = new Float64Array(n);
   const costN = new Float64Array(n);
   const access = new Uint8Array(n);
+  // 近くに高速道路しかない点(下の道としたら EXPRESSWAY_ONLY。ランプを通ったあとを除くので、あとで足す)
+  const onlyE = new Uint8Array(n);
   for (let k = 0; k < n; k++) {
     const p = pts[k];
     const h = hd[k];
@@ -219,7 +243,7 @@ export function classifyTrack(
       const hasG = genGrid.some(p, opt.tolerance, (dir) => along(h, dir));
       const i = rawOf[k];
       if (!hasE) costE[k] += OFF_EXPRESSWAY;
-      else if (!hasG) costN[k] += EXPRESSWAY_ONLY;
+      else if (!hasG) onlyE[k] = 1;
       else if (Math.min(sincePrevSlow[i], untilNextSlow[i]) >= NO_STOP_SPAN) costN[k] += NO_STOP;
       if (v[rawOf[k]] > FAST_KMH) costN[k] += FAST;
     }
@@ -275,11 +299,24 @@ export function classifyTrack(
     );
     const ends = [...hits[hits.length - 1]].sort((a, b) => a - b);
     if (ends.length === 0) continue;
+    // 出口のランプで本線から少しだけ(RAMP_BESIDE_MIN〜許容幅)離れた部分は、ランプの線のほうが本線より近い点だけを通ったとする
+    const sep = ramp.k === "out" ? samples.map((s) => mainDist(s.p, s.dir)) : [];
+    if (ramp.k === "out") {
+      const fine = samplePointsWithDir(ramp.c, FINE_STEP);
+      const rampDist = (p: LonLat) => Math.min(...fine.map((f) => distance(p, f.p)));
+      samples.forEach((_, i) => {
+        if (sep[i] > opt.tolerance || sep[i] < RAMP_BESIDE_MIN) return;
+        hits[i] = hits[i].filter((k) => rampDist(pts[k]) + RAMP_BESIDE_MARGIN <= mainDist(pts[k], samples[i].dir));
+      });
+    }
     // 出口のランプを通ったかは、本線から離れている部分だけで確かめる。本線に沿って分かれるランプは、
     // 本線を走り続けただけでもランプの大半を「通った」ように見えてしまうため。
     // 入口のランプは本線に沿って合流するものが多く、離れた部分がほとんどないので、全体で確かめる
+    // 本線に沿っていても、横に RAMP_BESIDE_MIN m 以上離れていれば(上でランプ寄りの点だけにしたので)使う
     const apart = samples
-      .map((s, i) => (ramp.k === "out" && mainGrid.some(s.p, opt.tolerance, (dir) => along(s.dir, dir)) ? -1 : i))
+      .map((s, i) =>
+        ramp.k === "out" && sep[i] < RAMP_BESIDE_MIN && mainGrid.some(s.p, opt.tolerance, (dir) => along(s.dir, dir)) ? -1 : i,
+      )
       .filter((i) => i >= 0);
     if (apart.length < RAMP_APART_MIN) continue;
     const overlap = samples.filter((s) => genGrid.some(s.p, opt.tolerance, (dir) => along(s.dir, dir))).length;
@@ -326,8 +363,20 @@ export function classifyTrack(
     } else {
       spreadFromAccess(costN, p.start, -1, p.weight);
       costE[p.end] += p.weight;
+      // はっきり通った出口のランプの上(分かれてから下の道に出るまで)も、高速道路の上とはしない。
+      // ランプが本線に沿っていると(府中スマート IC など)、ランプの上の点で横の本線を走ったことになってしまうため
+      if (p.weight === RAMP) {
+        for (let j = p.start + 1; j < p.end; j++) costE[j] += RAMP_ON;
+        // 降りたあとは、次に高速道路に出入りできる場所へ来るまで、近くに高速道路しかなくても高速道路の上に寄せない。
+        // 降りた先の一般道がデータにない市道などで、本線と並んでいると、また本線に戻ったことにされてしまうため
+        for (let j = p.end; j < n && runOf[j] === runOf[p.end]; j++) {
+          if (access[j] && distance(pts[j], pts[p.end]) > ACCESS_RADIUS * 1.5) break;
+          onlyE[j] = 0;
+        }
+      }
     }
   }
+  for (let k = 0; k < n; k++) if (onlyE[k]) costN[k] += EXPRESSWAY_ONLY;
 
   // ありえなさの合計が一番小さい並びを、点列ごとに求める(ビタビ法)
   const state = new Uint8Array(n);

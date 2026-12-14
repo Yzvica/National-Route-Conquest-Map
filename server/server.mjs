@@ -1190,8 +1190,9 @@ const judge = { rev: 0, running: null, last: null, rejudgeQueued: false };
  * 判定のしかたの版。src/matcher.ts の判定を直して、前に判定したログの結果が変わるときに上げる。
  * サーバーは起動時に、記録した版(data/judge_rev.json)より新しければ、保存したログをすべて判定し直す。
  * 2: 交差点や橋で切れた 20m 足らずの区間を、両端が走った区間につながっていれば走ったことにする
+ * 3: 本線に沿って分かれる出口のランプ(府中スマート IC など)でも降りたと分かるようにし、ランプの上と降りた後は本線を塗らない
  */
-export const JUDGE_REV = 2;
+export const JUDGE_REV = 3;
 const JUDGE_REV_FILE = join(dirname(RECORD), "judge_rev.json");
 
 function savedJudgeRev() {
