@@ -17,9 +17,6 @@ on:
         description: "今の都道府県道データと突き合わせて、抜けの一覧を出す"
         type: boolean
         default: true
-  push:
-    branches: [claude/project-thread-ed1qjy]
-    paths: [.github/workflows/gsi-roads.yml, scripts/fill_from_gsi.py]
 
 permissions:
   contents: write
@@ -57,13 +54,13 @@ jobs:
         run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - name: 今日取得した関東の OSM ファイルがあれば使う
         id: osm-cache
-        if: inputs.check || github.event_name == 'push'
+        if: inputs.check
         uses: actions/cache/restore@v4
         with:
           path: gsi/kanto.osm.pbf
           key: kanto-osm-${{ steps.day.outputs.day }}
       - name: 今のデータと突き合わせる
-        if: inputs.check || github.event_name == 'push'
+        if: inputs.check
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
           pip install osmium shapely
@@ -86,7 +83,7 @@ jobs:
           bash ../scripts/gsi_fill.sh kanto.osm.pbf prefectures.json routes.json expressways.json prefroads . --write
           gh release upload gsi-roads fill_*.json --clobber
       - name: 関東の OSM ファイルをキャッシュに置く
-        if: (inputs.check || github.event_name == 'push') && steps.osm-cache.outputs.cache-hit != 'true'
+        if: inputs.check && steps.osm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: gsi/kanto.osm.pbf
