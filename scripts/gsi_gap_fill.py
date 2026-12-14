@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""(試し)都道府県道の路線の途中の切れ目を、地理院の県道の線に沿った OSM の道でつなぐ。
+"""都道府県道の路線の途中の切れ目を、地理院の県道の線に沿った OSM の道でつなぐ。
 
 路線ごとに、つながっている区間のまとまり(成分)を作り、近い成分どうしの間(40m〜2km)を
 OSM の道の上の最短経路で結ぶ。経路の重みは、地理院で県道・国道・高速の線か、今のデータの上なら 1、
@@ -68,7 +68,8 @@ def main() -> None:
     ap.add_argument("--routes", required=True)
     ap.add_argument("--expressways", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--tests", type=int, default=150)
+    ap.add_argument("--tests", type=int, default=150, help="区間を抜いて作り直す試しの数(0 で試さない)")
+    ap.add_argument("--write", action="store_true", help="採用した切れ目の区間を prefroads/NN.json に足す")
     args = ap.parse_args()
     code = args.pref
 
@@ -260,9 +261,10 @@ def main() -> None:
         res_t.append((ok, prec_on / tot if tot else 0, rec_on / L if L else 0, L))
     acc = [r for r in res_t if r[0]]
     good = [r for r in acc if r[1] >= 0.9 and r[2] >= 0.9]
-    print(f"== {code}: 試し {len(res_t)} か所(約600mを抜いて作り直す)。採用 {len(acc)}・うち元とほぼ同じ(重なり9割以上) {len(good)}"
-          f"・採用したものの平均の重なり {sum(r[1] for r in acc) / max(1, len(acc)):.0%}/{sum(r[2] for r in acc) / max(1, len(acc)):.0%}",
-          file=sys.stderr)
+    if res_t:
+        print(f"== {code}: 試し {len(res_t)} か所(約600mを抜いて作り直す)。採用 {len(acc)}・うち元とほぼ同じ(重なり9割以上) {len(good)}"
+              f"・採用したものの平均の重なり {sum(r[1] for r in acc) / max(1, len(acc)):.0%}/{sum(r[2] for r in acc) / max(1, len(acc)):.0%}",
+              file=sys.stderr)
 
     # 2) 本番: 今のデータの切れ目
     ours = ours_index()
@@ -307,6 +309,41 @@ def main() -> None:
         print(f"    {o['key']:7s} 切れ目{o['gap']:5d}m 経路{o['path']:5d}m 線上{o['on']:.0%} 足す{o['new']:5d}m @ {o['at'][0]},{o['at'][1]}",
               file=sys.stderr)
     json.dump(out, open(args.out, "w", encoding="utf-8"), ensure_ascii=False)
+    if args.write:
+        add_segments(args.prefroads_dir, pdata, code, [(o["key"], r) for o in ok for r in o["coords"]])
+
+
+def add_segments(prefroads_dir: Path, pdata: dict, code: int, pieces: list) -> None:
+    """(路線, 線) を区間にして足す。区間 id は "q<番号>-<n>"、"src": "gsi" """
+    from build_routes import SEGMENT_LENGTH, SIMPLIFY_METERS, rnd, simplify, split_line
+    from collections import Counter
+    from build_pref_roads import cells_of
+
+    cat_of = defaultdict(Counter)
+    for s in pdata["segments"]:
+        for k in s["routes"]:
+            cat_of[k][s["cats"][0]] += s["len"]
+    n = 0
+    for i, (k, coords) in enumerate(pieces):
+        if sum(dist(a, b) for a, b in zip(coords, coords[1:])) < 30:
+            continue
+        for j, piece in enumerate(split_line([tuple(c) for c in coords], SEGMENT_LENGTH)):
+            length = round(sum(dist(piece[x - 1], piece[x]) for x in range(1, len(piece))), 1)
+            cat = cat_of[k].most_common(1)[0][0] if cat_of[k] else "general"
+            pdata["segments"].append({"id": f"q{i}-{j}", "routes": [k], "len": length, "cats": [cat], "pref": code,
+                                      "coords": [rnd(p) for p in simplify(piece, SIMPLIFY_METERS)], "src": "gsi"})
+            n += 1
+    path = prefroads_dir / f"{code:02d}.json"
+    body = json.dumps(pdata, ensure_ascii=False, separators=(",", ":"))
+    path.write_text(body)
+    idx_path = prefroads_dir / "index.json"
+    idx = json.load(open(idx_path, encoding="utf-8"))
+    e = idx["prefs"][str(code)]
+    e["km"] = round(sum(s["len"] * (0.5 if "pair" in s else 1) for s in pdata["segments"]) / 1000, 1)
+    e["bytes"] = len(body.encode())
+    e["cells"] = cells_of(pdata["segments"])
+    idx_path.write_text(json.dumps(idx, ensure_ascii=False, separators=(",", ":")))
+    print(f"  切れ目の区間 {n} を足しました → {path}(計 {e['km']}km)", file=sys.stderr)
 
 
 if __name__ == "__main__":
