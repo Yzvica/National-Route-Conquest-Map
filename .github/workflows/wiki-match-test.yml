@@ -3,7 +3,7 @@ name: wiki-match-test
 on:
   push:
     branches: [claude/project-thread-ed1qjy]
-    paths: [.github/workflows/wiki-match-test.yml, scripts/wiki_match_gsi.py]
+    paths: [.github/workflows/wiki-match-test.yml, scripts/wiki_match_gsi.py, scripts/_dump_missing.py]
 permissions:
   contents: write
 jobs:
@@ -37,11 +37,4 @@ jobs:
           gh release download route-data -p routes.json -p prefroads.tar.gz --clobber
           gh release download gsi-roads -p 'fill_*.json' --clobber
           tar -xzf prefroads.tar.gz
-          osmium tags-filter kanto.osm.pbf r/admin_level=7 -o muni.osm.pbf
-          osmium tags-filter kanto.osm.pbf n/highway=traffic_signals n/junction n/railway=station,halt -o names.osm.pbf
-          osmium tags-filter kanto.osm.pbf w/highway=primary,secondary,tertiary,unclassified,residential,trunk -o hw.osm.pbf
-          for p in 13 14; do
-            python3 ../scripts/wiki_match_gsi.py --pref $p --prefroads-dir prefroads --routes routes.json \
-              --fill fill_$p.json --munis muni.osm.pbf --names names.osm.pbf --hw hw.osm.pbf --out match_$p.json
-          done
-          gh release upload gsi-roads match_*.json --clobber
+          cd .. && python3 scripts/_dump_missing.py && gh release upload gsi-roads gsi/missing13.json --clobber
