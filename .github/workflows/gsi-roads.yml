@@ -64,7 +64,12 @@ jobs:
           gh release download route-data -p prefectures.json -p routes.json -p expressways.json -p prefroads.tar.gz --clobber
           tar -xzf prefroads.tar.gz
           # 関東だけの OSM ファイル(約0.4GB)で十分
-          curl -fL --retry 3 -sS -o kanto.osm.pbf https://download.geofabrik.de/asia/japan/kanto-latest.osm.pbf
+          for u in https://download.geofabrik.de/asia/japan/kanto-latest.osm.pbf \
+                   https://download.openstreetmap.fr/extracts/asia/japan/kanto-latest.osm.pbf; do
+            curl -fL --retry 3 -sS -o kanto.osm.pbf "$u" && break
+          done
+          [ -s kanto.osm.pbf ] || bash ../scripts/download_japan.sh kanto.osm.pbf
+          osmium fileinfo -g header.option.osmosis_replication_timestamp kanto.osm.pbf || true
           for p in $PREFS; do
             bbox=$(python3 -c "
           import json,sys
