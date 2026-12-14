@@ -80,9 +80,9 @@ def read_osm(path: str):
 
 
 def pref_bbox(prefectures: str, code: int) -> str:
-    """都道府県の範囲(西,南,東,北)。東京都の島(北緯35.3度より南)は除く"""
+    """都道府県の範囲(西,南,東,北)"""
     f = next(f for f in json.load(open(prefectures, encoding="utf-8"))["features"] if f["properties"]["code"] == code)
-    pts = [p for r in rings_of(f["geometry"]) for p in r if code != 13 or p[1] > 35.3]
+    pts = [p for r in rings_of(f["geometry"]) for p in r]
     return ",".join(f"{v:.4f}" for v in (min(p[0] for p in pts) - 0.02, min(p[1] for p in pts) - 0.02,
                                          max(p[0] for p in pts) + 0.02, max(p[1] for p in pts) + 0.02))
 

@@ -100,6 +100,7 @@ def main() -> None:
     ap.add_argument("--prefroads", required=True)
     ap.add_argument("--radius", type=float, default=25.0)
     ap.add_argument("--json", help="候補の線を GeoJSON で書き出す")
+    ap.add_argument("--summary", help="数字のまとめを JSON で書き出す")
     args = ap.parse_args()
 
     g = json.load(gzip.open(args.gsi, "rt", encoding="utf-8"))
@@ -198,6 +199,38 @@ def main() -> None:
     for notp, r, t, m in sorted(rows, reverse=True)[:60]:
         print(f"    {r} {rnames.get(r, '')}: {t / 1000:.1f}km のうち県道以外 {notp / 1000:.1f}km "
               f"(市町村道 {m['M'] / 1000:.1f} / 国道・高速 {(m['K'] + m['E']) / 1000:.1f} / 線なし {m['-'] / 1000:.1f})")
+
+    # 3) こちらの国道 → 地理院(この都道府県の区間だけ)
+    nat_stat = defaultdict(float)
+    nat_bad = defaultdict(lambda: defaultdict(float))
+    rd = json.load(open(args.routes, encoding="utf-8"))
+    for s in rd["segments"]:
+        if s.get("pref") != pref or set(s.get("cats", [])) & {"dotted", "ferry", "old"}:
+            continue
+        w = 0.5 if "pair" in s else 1.0
+        for pt, L in samples(s["coords"], kx, ky):
+            ks = [info["kind"] for _, info in gidx.near(pt, args.radius)]
+            got = "K" if "K" in ks else "E" if "E" in ks else "P" if "P" in ks else "M" if "M" in ks else "O" if ks else "-"
+            nat_stat[got] += L * w
+            for r in s["routes"]:
+                nat_bad[r][got] += L * w
+    tot_n = sum(nat_stat.values())
+    print(f"== こちらの国道 {tot_n / 1000:.1f}km → 地理院では " +
+          ", ".join(f"{names[k]} {v / 1000:.1f}km" for k, v in sorted(nat_stat.items(), key=lambda t: -t[1])))
+    for r, m in sorted(nat_bad.items(), key=lambda t: -(sum(t[1].values()) - t[1]["K"] - t[1]["E"])):
+        t = sum(m.values())
+        bad = t - m["K"] - m["E"]
+        if bad >= 500:
+            print(f"    国道{r}: {t / 1000:.1f}km のうち地理院で国道・高速でない {bad / 1000:.1f}km"
+                  f"(県道 {m['P'] / 1000:.1f} / 市町村道 {m['M'] / 1000:.1f} / 線なし {m['-'] / 1000:.1f})")
+    if args.summary:
+        json.dump({"pref": pref,
+                   "gsi_to_ours": {f"{a}>{b}": round(v / 1000, 2) for (a, b), v in stat.items()},
+                   "ourpref_to_gsi": {k: round(v / 1000, 2) for k, v in stat2.items()},
+                   "ournat_to_gsi": {k: round(v / 1000, 2) for k, v in nat_stat.items()},
+                   "nat_routes_bad": {r: {k: round(v / 1000, 2) for k, v in m.items()} for r, m in nat_bad.items()
+                                      if sum(m.values()) - m["K"] - m["E"] >= 500}},
+                  open(args.summary, "w", encoding="utf-8"), ensure_ascii=False)
 
     # 抜けの候補を長い順に
     def run_len(run):

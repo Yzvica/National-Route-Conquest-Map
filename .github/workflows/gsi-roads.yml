@@ -1,90 +1,146 @@
 # 国土地理院の道路中心線(ベクトルタイル)を都道府県ごとに取得し、リリース "gsi-roads" に gsi_NN.json.gz として置く。
 # OSM から作った都道府県道のデータの抜けを見つけ、補うために使う(補うのは「国道・高速道路・都道府県道のデータを更新」の中)。
-# 「確かめる」を付けると、今の都道府県道データと突き合わせた結果をログと gsi-roads の fill_NN.json に出す(データは変えない)。
+# 取るタイルは、今のデータ(国道・高速・都道府県道)の線の近くだけ(全国で約134万枚)。地理院に負担をかけないよう、同時に取るのは3県まで。
+# 「確かめる」を付けると、今のデータと突き合わせた結果(sum_NN / fill_NN / gap_NN.json)も gsi-roads に置く(データは変えない)。
 name: 地理院の道路中心線を取得
 
 on:
   workflow_dispatch:
     inputs:
       prefs:
-        description: "都道府県コード(空白区切り。例: 13 14)。東京都(13)は島を除いて本土だけ"
-        default: "13 14"
+        description: "都道府県コード(空白区切り。空欄なら全部。例: 13 14)"
+        default: ""
       fetch:
         description: "地理院から取り直す(外すと、gsi-roads にあるものを使って確かめるだけ)"
         type: boolean
         default: true
       check:
-        description: "今の都道府県道データと突き合わせて、抜けの一覧を出す"
+        description: "今のデータと突き合わせて、抜けの一覧や国道の一致具合を出す"
         type: boolean
         default: true
+  push:
+    branches: [claude/project-thread-ed1qjy]
+    paths: [.github/workflows/gsi-roads.yml]
 
 permissions:
   contents: write
 
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
-  run:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      GH_TOKEN: ${{ github.token }}
-      PREFS: ${{ inputs.prefs || '13 14' }}
+    outputs:
+      prefs: ${{ steps.p.outputs.prefs }}
+    steps:
+      - id: p
+        env:
+          PREFS: ${{ inputs.prefs }}
+        run: |
+          [ -n "$PREFS" ] || PREFS=$(seq 1 47 | tr '\n' ' ')
+          echo "prefs=$(python3 -c "import json,sys;print(json.dumps([int(x) for x in sys.argv[1:]]))" $PREFS)" >> "$GITHUB_OUTPUT"
+      - name: リリースを用意
+        run: |
+          gh release view gsi-roads -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create gsi-roads -R "$GITHUB_REPOSITORY" --prerelease --title "地理院の道路中心線" \
+              --notes "国土地理院 地理院タイル(道路中心線 experimental_rdcl)を都道府県ごとにまとめたもの。出典: 国土地理院"
+
+  fetch:
+    needs: plan
+    if: inputs.fetch || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      max-parallel: 3
+      fail-fast: false
+      matrix:
+        pref: ${{ fromJson(needs.plan.outputs.prefs) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: 地理院から取得
-        if: inputs.fetch
+        env:
+          P: ${{ matrix.pref }}
         run: |
-          gh release download route-data -p prefectures.json
+          gh release download route-data -p prefectures.json -p routes.json -p expressways.json -p prefroads.tar.gz
+          tar -xzf prefroads.tar.gz
           mkdir -p gsi
-          for p in $PREFS; do
-            bbox=()
-            [ "$p" = 13 ] && bbox=(--bbox 138.8,35.3,140.2,36.0)
-            python3 scripts/fetch_gsi_roads.py prefectures.json --pref "$p" "${bbox[@]}" --out-dir gsi
-          done
-          ls -lh gsi
-          gh release view gsi-roads >/dev/null 2>&1 || \
-            gh release create gsi-roads --prerelease --title "地理院の道路中心線" \
-              --notes "国土地理院 地理院タイル(道路中心線 experimental_rdcl)を都道府県ごとにまとめたもの。出典: 国土地理院"
+          python3 scripts/fetch_gsi_roads.py prefectures.json --pref "$P" --workers 10 \
+            --near routes.json expressways.json prefroads/NN.json --out-dir gsi
           gh release upload gsi-roads gsi/*.json.gz --clobber
 
-      - name: 今日の日付
-        id: day
+  osm:
+    needs: plan
+    if: inputs.check || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - id: day
         run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
-      - name: 今日取得した関東の OSM ファイルがあれば使う
-        id: osm-cache
-        if: inputs.check
+      - id: cache
         uses: actions/cache/restore@v4
         with:
-          path: gsi/kanto.osm.pbf
-          key: kanto-osm-${{ steps.day.outputs.day }}
+          path: japan.osm.pbf
+          key: japan-osm-${{ steps.day.outputs.day }}
+          lookup-only: true
+      - name: 日本の OSM ファイルを取得
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+          bash scripts/download_japan.sh japan.osm.pbf
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: japan.osm.pbf
+          key: japan-osm-${{ steps.day.outputs.day }}
+
+  check:
+    needs: [plan, fetch, osm]
+    if: always() && (inputs.check || github.event_name == 'push') && needs.osm.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      max-parallel: 6
+      fail-fast: false
+      matrix:
+        pref: ${{ fromJson(needs.plan.outputs.prefs) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: day
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: japan.osm.pbf
+          key: japan-osm-${{ steps.day.outputs.day }}
+          restore-keys: japan-osm-
       - name: 今のデータと突き合わせる
-        if: inputs.check
+        env:
+          P: ${{ matrix.pref }}
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
           pip install osmium shapely
-          mkdir -p gsi && cd gsi
-          for p in $PREFS; do
-            [ -f "gsi_$p.json.gz" ] || gh release download gsi-roads -p "gsi_$p.json.gz" --clobber
-          done
-          gh release download route-data -p prefectures.json -p routes.json -p expressways.json -p prefroads.tar.gz --clobber
+          NN=$(printf %02d "$P")
+          mkdir -p gsi
+          gh release download gsi-roads -p "gsi_$NN.json.gz" -D gsi
+          gh release download route-data -p prefectures.json -p routes.json -p expressways.json -p prefroads.tar.gz
           tar -xzf prefroads.tar.gz
-          # 関東だけの OSM ファイル(約0.4GB)で十分
-          for u in https://download.geofabrik.de/asia/japan/kanto-latest.osm.pbf \
-                   https://download.openstreetmap.fr/extracts/asia/japan/kanto-latest.osm.pbf; do
-            [ -s kanto.osm.pbf ] && break
-            echo "取得: $u"; date
-            # 1分間の平均が 1MB/s を下回ったら打ち切って次へ
-            curl -fL --retry 2 --speed-limit 1000000 --speed-time 60 -sS -o kanto.osm.pbf "$u" || rm -f kanto.osm.pbf
-          done
-          [ -s kanto.osm.pbf ] || bash ../scripts/download_japan.sh kanto.osm.pbf
-          osmium fileinfo -g header.option.osmosis_replication_timestamp kanto.osm.pbf || true
-          bash ../scripts/gsi_fill.sh kanto.osm.pbf prefectures.json routes.json expressways.json prefroads . --write
-          gh release upload gsi-roads fill_*.json --clobber
-      - name: 関東の OSM ファイルをキャッシュに置く
-        if: inputs.check && steps.osm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: gsi/kanto.osm.pbf
-          key: kanto-osm-${{ steps.day.outputs.day }}
+          python3 scripts/compare_gsi.py --gsi "gsi/gsi_$NN.json.gz" --routes routes.json --expressways expressways.json \
+            --prefroads "prefroads/$NN.json" --summary "gsi/sum_$NN.json" | head -60
+          before=$(python3 -c "import json;print(json.load(open('prefroads/index.json'))['prefs']['$P']['km'])")
+          bash scripts/gsi_fill.sh japan.osm.pbf prefectures.json routes.json expressways.json prefroads gsi --write
+          after=$(python3 -c "import json;print(json.load(open('prefroads/index.json'))['prefs']['$P']['km'])")
+          python3 - "$P" "$before" "$after" <<'PY'
+          import json, sys
+          p = sys.argv[1]; nn = f"{int(p):02d}"
+          s = json.load(open(f"gsi/sum_{nn}.json"))
+          s["km_before"], s["km_after"] = float(sys.argv[2]), float(sys.argv[3])
+          json.dump(s, open(f"gsi/sum_{nn}.json", "w"), ensure_ascii=False)
+          PY
+          gh release upload gsi-roads gsi/sum_$NN.json gsi/fill_$NN.json gsi/gap_$NN.json --clobber
