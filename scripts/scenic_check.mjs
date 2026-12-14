@@ -3,7 +3,11 @@
 // どこで・どちらの窓に・どの山や建物が見えたはずかを計算し、報告(Markdown・CSV・地図の HTML)を作る。
 //
 //   node scripts/scenic_check.mjs --log <走行フォルダ|location.csv|track.gpx> [--log ...] --out <出力フォルダ>
-//        [--mode car|ride|train] [--every 15] [--cache <キャッシュフォルダ>] [--spots spots.json]
+//        [--mode car|ride|train] [--every 15] [--cache <キャッシュフォルダ>] [--spots spots.json] [--write-jsonl]
+//
+// --write-jsonl: 走行フォルダに scenic.jsonl(アプリが記録中に残すのと同じ形)を作る。車窓スポット案内が入る前の
+//   アプリで記録した走行でも、DriveLog → AviUtl の動画に車窓スポットを出せるようにするため。
+//   アプリの記録が既にある走行フォルダには書かない(scenic.jsonl を消せば作り直せる)
 //
 // - スポットは OpenStreetMap(Overpass API)から取る: 山(名前と標高があり Wikipedia/Wikidata のあるもの・1500m 以上)、
 //   城・寺社・塔・ダム・湖・滝・展望地(Wikipedia のあるもの中心)。取ったものは キャッシュ/spots-*.json に残す
@@ -18,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { KIND_INFO, visibilityWindows, visibleSpots, trackHeading, announceText, mergePeaks, sunAltitude, DAYLIGHT_SUN_ALT, Announcer } from "../server/scenic.mjs";
 
 const args = process.argv.slice(2);
-const opt = { log: [], every: 15, mode: null, out: "scenic-out", cache: null, spots: null };
+const opt = { log: [], every: 15, mode: null, out: "scenic-out", cache: null, spots: null, writeJsonl: false };
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--log") opt.log.push(args[++i]);
@@ -27,6 +31,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--every") opt.every = Number(args[++i]);
   else if (a === "--cache") opt.cache = args[++i];
   else if (a === "--spots") opt.spots = args[++i];
+  else if (a === "--write-jsonl") opt.writeJsonl = true;
   else throw new Error(`知らない引数: ${a}`);
 }
 if (!opt.log.length) {
@@ -70,7 +75,7 @@ function readLog(p) {
       pts.push({ t: +c[it], lat: +c[ila], lon: +c[ilo], acc: iacc >= 0 ? +c[iacc] : 10, speed: isp >= 0 ? +c[isp] : -1, course: ico >= 0 ? +c[ico] : -1 });
     }
   }
-  return { name: path.basename(p), mode, pts: pts.filter((q) => Number.isFinite(q.lat) && q.acc >= 0 && q.acc < 100) };
+  return { name: path.basename(p), dir: fs.statSync(p).isDirectory() ? p : null, mode, pts: pts.filter((q) => Number.isFinite(q.lat) && q.acc >= 0 && q.acc < 100) };
 }
 
 // 一定間隔(秒)に間引き、向きを付ける。止まっている間(時速5km未満)は向きなし
@@ -255,7 +260,8 @@ out center tags;`;
 }
 
 // ---------- 案内の流し方(アプリと同じ Announcer を、15秒ごとの地点で動かす) ----------
-function simulateAnnounce(samples, mode, wins) {
+// records に、アプリの scenic.jsonl と同じ行(見えた上位 8 つ・案内したものに said)を入れる
+function simulateAnnounce(samples, mode, wins, records = []) {
   const a = new Announcer();
   const out = [];
   let lastT = -Infinity;
@@ -265,9 +271,21 @@ function simulateAnnounce(samples, mode, wins) {
     if (p.t - lastT < 14) continue;
     lastT = p.t;
     const hits = visibleSpots(sampler, spots, { ...p, mode });
+    const said = new Set();
     for (const h of a.update(p.t, hits)) {
+      said.add(h.spot.id);
       const w = wins.find((x) => x.spot.id === h.spot.id && x.from <= p.t && p.t <= x.to) ?? { from: p.t, to: p.t, best: h };
       out.push({ t: p.t, text: announceText(h), h, at: [p.lat, p.lon], w });
+    }
+    for (const h of hits.slice(0, 8)) {
+      const o = { t: Math.round(p.t * 10) / 10, lat: p.lat, lon: p.lon, id: h.spot.id, name: h.spot.name, kind: h.spot.kind,
+        side: h.side, clock: h.clock, window: h.window, km: Math.round(h.d / 100) / 10, visible_m: Math.round(h.visibleM) };
+      if (h.spot.ele != null) o.ele = h.spot.ele;
+      if (h.spot.wiki) o.wiki = h.spot.wiki;
+      if (said.has(h.spot.id)) o.said = true;
+      o.slat = Math.round(h.spot.lat * 1e6) / 1e6;
+      o.slon = Math.round(h.spot.lon * 1e6) / 1e6;
+      records.push(JSON.stringify(o));
     }
   }
   return out;
@@ -317,7 +335,17 @@ for (const log of logs) {
   const t0 = Date.now();
   const wins = visibilityWindows(sampler, spots, samples, mode);
   console.log(`  見えた区間 ${wins.length} 件(${((Date.now() - t0) / 1000).toFixed(1)} 秒)`);
-  const ann = simulateAnnounce(samples, mode, wins);
+  const records = [];
+  const ann = simulateAnnounce(samples, mode, wins, records);
+  if (opt.writeJsonl) {
+    const dst = log.dir && path.join(log.dir, "scenic.jsonl");
+    if (!dst) console.log("  --write-jsonl は走行フォルダを --log に渡したときだけ書きます");
+    else if (fs.existsSync(dst)) console.log(`  ${dst} はもうあるので書きません(アプリの記録を残すため)`);
+    else {
+      fs.writeFileSync(dst, records.map((r) => r + "\n").join(""));
+      console.log(`  ${dst} に ${records.length} 行を書きました(DriveLog に通すと動画に出ます)`);
+    }
+  }
   const first = log.pts[0], lastP = log.pts[log.pts.length - 1];
   md.push(`## ${log.name}(${mode}・${jstDate(first.t)} ${jst(first.t)}〜${jst(lastP.t)})`, "");
   const dark = samples.filter((p) => sunAltitude(p.t, p.lat, p.lon) < DAYLIGHT_SUN_ALT).length;
