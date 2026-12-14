@@ -30,7 +30,12 @@ from fetch_gsi_roads import inside, rings_of  # noqa: E402
 
 # 車が通る道だけ(登山道・歩道は点線県道なので補わない)
 CAR_HIGHWAYS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
-                "service", "track", "trunk_link", "primary_link", "secondary_link", "tertiary_link"}
+                "service", "track"}
+# 両端のつながりだけで番号を決めてよい道の種類(林道・私道は、番号の ref が付いているときだけ)
+ENDS_HIGHWAYS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+# 名前に「旧」が付く道(旧道)は、地理院ではまだ県道でも、新しい道ができて外れていることが多いので補わない
+OLD_NAME = re.compile(r"旧")
+NEAR_SAME_REF = 3000.0  # m。OSM の番号と同じ番号の路線がこの距離内にあれば、その都道府県の路線とみなす
 NEAR_GSI = 15.0    # m。OSM の道がこの距離内で地理院の県道に沿っていれば、同じ道とみなす
 NEAR_OURS = 25.0   # m。こちらのデータ(国道・高速・県道)がこの距離内にあれば、抜けていない
 MIN_PIECE = 40.0   # m。これより短い抜けは補わない(交差点のずれなど)
@@ -102,6 +107,7 @@ def main() -> None:
     pdata = json.load(open(pref_path, encoding="utf-8"))
     ours = Index(kx, ky)
     ourp = Index(kx, ky)
+    ourp_all = list(pdata["segments"])
     for path in (args.routes, args.expressways):
         for s in json.load(open(path, encoding="utf-8"))["segments"]:
             ours.add(s["coords"], s["id"])
@@ -119,6 +125,7 @@ def main() -> None:
                 if abs(c[0][0] - g["lines"][0][1][0][0]) < 2 and abs(c[0][1] - g["lines"][0][1][0][1]) < 2:
                     ours.add(c, s["id"])
                     ourp.add(c, s)
+                    ourp_all.append(s)
 
     # OSM の道のうち、地理院の県道に沿っていて、こちらのデータに無い部分を切り出す
     ways = read_osm(args.osm)
@@ -167,9 +174,35 @@ def main() -> None:
         groups[find(i)].append(pieces[i])
 
     known = set(pdata["routes"])
+    # 番号ごとの区間の場所(隣の県の同じ番号の路線と見分けるため)
+    by_ref: dict[str, list] = defaultdict(list)
+    for s in ourp_all:
+        for k in s["routes"]:
+            by_ref[k.split("-")[1]].append((k, s["coords"][len(s["coords"]) // 2]))
+
+    def ref_key(ref: str, near_pt) -> tuple[str | None, str]:
+        """OSM の番号 ref を路線キーにする。近くに同じ番号の路線があればそれ、無ければこの都道府県の番号(今のデータにあるときだけ)"""
+        best, best_d = None, NEAR_SAME_REF
+        for k, m in by_ref.get(ref, ()):
+            d = dist(near_pt, m)
+            if d < best_d:
+                best, best_d = k, d
+        if best:
+            return best, "osm"
+        k = f"{code}-{ref}"
+        return (k, "osm") if k in known else (None, f"一覧に無い番号 {k}")
+
     results = []
     for grp in groups.values():
         length = sum(dist(a, b) for p in grp for a, b in zip(p["coords"], p["coords"][1:]))
+        names = " ".join(p["w"]["name"] for p in grp)
+        if OLD_NAME.search(names):
+            w0 = max(grp, key=lambda p: len(p["coords"]))["w"]
+            results.append({"key": None, "how": None, "why": "旧道", "len": round(length),
+                            "at": [round(grp[0]["coords"][0][1], 5), round(grp[0]["coords"][0][0], 5)], "touch": {},
+                            "pieces": grp, "way": w0["id"],
+                            "osm": sorted({f"{p['w']['hw']}:{p['w']['name'] or '-'}:{p['w']['ref'] or '-'}" for p in grp})[:6]})
+            continue
         # 1. OSM の ref・名前
         votes = Counter()
         for p in grp:
@@ -179,15 +212,17 @@ def main() -> None:
                 continue
             m = ROAD_NAME.search(w["name"])
             if m and (not m.group(1) or PREFS[code - 1].startswith(m.group(1))):
-                votes[f"{code}-{int(m.group(3))}"] += L
+                votes[str(int(m.group(3)))] += L
             for r in w["ref"].split(";"):
-                if NUMERIC_REF.match(r.strip()) and w["hw"] in ("primary", "secondary", "tertiary"):
-                    votes[f"{code}-{int(r)}"] += L
+                if NUMERIC_REF.match(r.strip()):
+                    votes[str(int(r))] += L
         how = None
         key = None
+        why = ""
         if votes:
-            key = votes.most_common(1)[0][0]
-            how = "osm"
+            mid_pt = grp[0]["coords"][len(grp[0]["coords"]) // 2]
+            key, why = ref_key(votes.most_common(1)[0][0], mid_pt)
+            how = "osm" if key else None
         # 2. 両端が同じ路線につながる
         ends = Counter()
         for p in grp:
@@ -197,12 +232,16 @@ def main() -> None:
                     ks.update(s["routes"])
                 for k in ks:
                     ends[k] += 1
-        if not key:
+        if key and int(key.split("-")[0]) != code:
+            key, how, why = None, None, f"隣の都道府県の路線 {key}"
+        if not key and not why and all(p["w"]["hw"] in ENDS_HIGHWAYS for p in grp):
             two = [k for k, n in ends.items() if n >= 2]
             if len(two) == 1:
                 key, how = two[0], "ends"
+        if not key and not why:
+            why = "番号の手がかりなし"
         w0 = max(grp, key=lambda p: len(p["coords"]))["w"]
-        results.append({"key": key, "how": how, "len": round(length), "at": [round(grp[0]["coords"][0][1], 5),
+        results.append({"key": key, "how": how, "why": why, "len": round(length), "at": [round(grp[0]["coords"][0][1], 5),
                         round(grp[0]["coords"][0][0], 5)], "touch": dict(ends), "pieces": grp,
                         "osm": sorted({f"{p['w']['hw']}:{p['w']['name'] or '-'}:{p['w']['ref'] or '-'}" for p in grp})[:6],
                         "way": w0["id"]})
@@ -215,9 +254,13 @@ def main() -> None:
     print(f"  番号がわかった {len(added)} か所 {km(added):.1f}km(OSM の番号 {km([r for r in added if r['how'] == 'osm']):.1f}km"
           f" / 両端のつながり {km([r for r in added if r['how'] == 'ends']):.1f}km)"
           f"・うち今のデータに無い路線 {sorted({r['key'] for r in added if r['key'] not in known})}", file=sys.stderr)
-    print(f"  番号不明 {len(unknown)} か所 {km(unknown):.1f}km", file=sys.stderr)
+    why = defaultdict(list)
+    for r in unknown:
+        why[r["why"].split(" ")[0]].append(r)
+    print(f"  補わない {len(unknown)} か所 {km(unknown):.1f}km: " +
+          ", ".join(f"{k} {km(v):.1f}km" for k, v in sorted(why.items(), key=lambda t: -km(t[1]))), file=sys.stderr)
     for r in results[:80]:
-        print(f"    {r['key'] or '番号不明':8s} {r['how'] or '':4s} {r['len']:5d}m @ {r['at'][0]},{r['at'][1]} "
+        print(f"    {r['key'] or r['why']:8s} {r['how'] or '':4s} {r['len']:5d}m @ {r['at'][0]},{r['at'][1]} "
               f"w{r['way']} {' | '.join(r['osm'])} 端: {r['touch']}", file=sys.stderr)
 
     if args.report:
