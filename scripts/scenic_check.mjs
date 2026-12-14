@@ -229,9 +229,25 @@ async function fetchSpots(bboxNear, bboxFar) {
 );
 out center tags;`;
   console.log("Overpass からスポットを取得中…");
-  const r = await fetch("https://overpass-api.de/api/interpreter", { method: "POST", headers: { ...UA, "Content-Type": "application/x-www-form-urlencoded" }, body: "data=" + encodeURIComponent(q) });
-  if (!r.ok) throw new Error(`Overpass HTTP ${r.status}`);
-  const js = await r.json();
+  // overpass-api.de は混んでつながらないことがあるので、ほかのサーバーも順に試す(OVERPASS_URL で先頭を変えられる)
+  const servers = [process.env.OVERPASS_URL, "https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass.kumi.systems/api/interpreter"].filter(Boolean);
+  let js = null;
+  for (let round = 0; round < 2 && !js; round++) {
+    for (const url of servers) {
+      try {
+        const r = await fetch(url, { method: "POST", headers: { ...UA, "Content-Type": "application/x-www-form-urlencoded" },
+          body: "data=" + encodeURIComponent(q), signal: AbortSignal.timeout(240000) });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        js = await r.json();
+        console.log(`  ${new URL(url).host} から取得しました`);
+        break;
+      } catch (e) {
+        console.log(`  ${new URL(url).host} は失敗(${e.cause?.code ?? e.message})。次を試します`);
+      }
+    }
+  }
+  if (!js) throw new Error("Overpass のどのサーバーからも取れませんでした。時間をおいて試してください");
   const spots = [];
   for (const e of js.elements) {
     const t = e.tags ?? {};
