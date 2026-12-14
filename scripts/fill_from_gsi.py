@@ -9,6 +9,8 @@
   python3 scripts/fill_from_gsi.py --gsi gsi_14.json.gz --osm hw14.osm.pbf --prefectures prefectures.json \
       --routes routes.json --expressways expressways.json --prefroads-dir prefroads [--report fill_14.json] [--write]
 
+  python3 scripts/fill_from_gsi.py --bbox prefectures.json 14   # その都道府県の範囲を出すだけ
+
 --write を付けると prefroads/NN.json に区間を足し、index.json の延長・格子を直す。
 足した区間は id が "g<way>-<n>"、"src": "gsi" が付く。
 """
@@ -29,10 +31,13 @@ from compare_gsi import Index, gsi_kind, samples, to_xy  # noqa: E402
 from fetch_gsi_roads import inside, rings_of  # noqa: E402
 
 # 車が通る道だけ(登山道・歩道は点線県道なので補わない)
-CAR_HIGHWAYS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
+CAR_HIGHWAYS = {"primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
                 "service", "track"}
 # 両端のつながりだけで番号を決めてよい道の種類(林道・私道は、番号の ref が付いているときだけ)
-ENDS_HIGHWAYS = {"trunk", "primary", "secondary", "tertiary", "unclassified", "residential"}
+ENDS_HIGHWAYS = {"primary", "secondary", "tertiary", "unclassified", "residential"}
+# 都道府県道のデータ(build_pref_roads.py)でも数えない種類。地理院で県道でも補わない(林道・通行止めの区間など)
+NOT_COUNTED_HIGHWAYS = {"track", "service"}
+CLOSED_NAME = re.compile(r"交通不能|通行不能|使用停止|通行止|閉鎖")
 # 名前に「旧」が付く道(旧道)は、地理院ではまだ県道でも、新しい道ができて外れていることが多いので補わない
 OLD_NAME = re.compile(r"旧")
 NEAR_SAME_REF = 3000.0  # m。OSM の番号と同じ番号の路線がこの距離内にあれば、その都道府県の路線とみなす
@@ -74,7 +79,18 @@ def read_osm(path: str):
     return h.ways
 
 
+def pref_bbox(prefectures: str, code: int) -> str:
+    """都道府県の範囲(西,南,東,北)。東京都の島(北緯35.3度より南)は除く"""
+    f = next(f for f in json.load(open(prefectures, encoding="utf-8"))["features"] if f["properties"]["code"] == code)
+    pts = [p for r in rings_of(f["geometry"]) for p in r if code != 13 or p[1] > 35.3]
+    return ",".join(f"{v:.4f}" for v in (min(p[0] for p in pts) - 0.02, min(p[1] for p in pts) - 0.02,
+                                         max(p[0] for p in pts) + 0.02, max(p[1] for p in pts) + 0.02))
+
+
 def main() -> None:
+    if len(sys.argv) == 4 and sys.argv[1] == "--bbox":
+        print(pref_bbox(sys.argv[2], int(sys.argv[3])))
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument("--gsi", required=True)
     ap.add_argument("--osm", required=True, help="その都道府県の範囲の highway の道を含む .osm.pbf")
@@ -196,9 +212,12 @@ def main() -> None:
     for grp in groups.values():
         length = sum(dist(a, b) for p in grp for a, b in zip(p["coords"], p["coords"][1:]))
         names = " ".join(p["w"]["name"] for p in grp)
-        if OLD_NAME.search(names):
+        skip = ("旧道" if OLD_NAME.search(names) else
+                "通行できない区間" if CLOSED_NAME.search(names) else
+                "林道・私道など" if all(p["w"]["hw"] in NOT_COUNTED_HIGHWAYS for p in grp) else None)
+        if skip:
             w0 = max(grp, key=lambda p: len(p["coords"]))["w"]
-            results.append({"key": None, "how": None, "why": "旧道", "len": round(length),
+            results.append({"key": None, "how": None, "why": skip, "len": round(length),
                             "at": [round(grp[0]["coords"][0][1], 5), round(grp[0]["coords"][0][0], 5)], "touch": {},
                             "pieces": grp, "way": w0["id"],
                             "osm": sorted({f"{p['w']['hw']}:{p['w']['name'] or '-'}:{p['w']['ref'] or '-'}" for p in grp})[:6]})
@@ -277,6 +296,8 @@ def main() -> None:
         cat = cat_of[k].most_common(1)[0][0] if cat_of[k] else None
         for p in r["pieces"]:
             w = p["w"]
+            if w["hw"] in NOT_COUNTED_HIGHWAYS or CLOSED_NAME.search(w["name"]):
+                continue
             for piece in split_line(p["coords"], SEGMENT_LENGTH):
                 sid = f"g{w['id']}-{used[w['id']]}"
                 used[w["id"]] += 1

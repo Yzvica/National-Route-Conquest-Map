@@ -83,19 +83,7 @@ jobs:
           done
           [ -s kanto.osm.pbf ] || bash ../scripts/download_japan.sh kanto.osm.pbf
           osmium fileinfo -g header.option.osmosis_replication_timestamp kanto.osm.pbf || true
-          for p in $PREFS; do
-            bbox=$(python3 -c "
-          import json,sys
-          f=[f for f in json.load(open('prefectures.json'))['features'] if f['properties']['code']==int(sys.argv[1])][0]
-          g=f['geometry']; rs=[g['coordinates'][0]] if g['type']=='Polygon' else [q[0] for q in g['coordinates']]
-          pts=[p for r in rs for p in r if p[1]>34.9]
-          print(f'{min(p[0] for p in pts)-0.02},{min(p[1] for p in pts)-0.02},{max(p[0] for p in pts)+0.02},{max(p[1] for p in pts)+0.02}')" "$p")
-            echo "範囲 $bbox"
-            osmium extract -b "$bbox" kanto.osm.pbf -o "x$p.osm.pbf" --overwrite
-            osmium tags-filter "x$p.osm.pbf" w/highway -o "hw$p.osm.pbf" --overwrite
-            python3 ../scripts/fill_from_gsi.py --gsi "gsi_$p.json.gz" --osm "hw$p.osm.pbf" --prefectures prefectures.json \
-              --routes routes.json --expressways expressways.json --prefroads-dir prefroads --report "fill_$p.json" --write
-          done
+          bash ../scripts/gsi_fill.sh kanto.osm.pbf prefectures.json routes.json expressways.json prefroads . --write
           gh release upload gsi-roads fill_*.json --clobber
       - name: 関東の OSM ファイルをキャッシュに置く
         if: (inputs.check || github.event_name == 'push') && steps.osm-cache.outputs.cache-hit != 'true'
