@@ -280,4 +280,41 @@ describe("classifyTrack(高架の高速道路と下の国道)", () => {
     const layers = classifyTrack(track, { ...e, segments, access: [], jct: [jctCoords] }, [k]);
     expect([...layers.raw].every((x) => x === 1)).toBe(true);
   });
+  describe("本線にぴったり沿って分かれる出口のランプ(府中スマート IC など、全体が本線から 30m 以内)", () => {
+    // 北緯35.1度を東西に走る高速道路だけ(並ぶ国道などのデータはない)。東経139.03度で北側へ 20m 離れる出口のランプが分かれ、
+    // 本線と並んだまま東経139.036度で一般道に出る。一般道(データにない市道)はそのまま本線の 20m 北を並んで走る
+    const Y2 = 35.1;
+    const SIDE = Y2 + 0.00018; // 約20m 北
+    const e: RouteData = {
+      version: 1,
+      kind: "expressway",
+      generatedAt: "",
+      routes: { 中央道: { name: "中央道" } },
+      segments: line("w200", [139.0, Y2], [139.06, Y2], "expressway", "中央道"),
+      tunnels: [],
+      ramps: [{ k: "out", c: [[139.03, Y2], [139.031, SIDE], [139.036, SIDE]] }],
+      access: [[139.03, Y2]],
+    };
+    const countFrom = (track: TrackPoint[], lon: number) => {
+      const c = matchTrack(e, track, DEFAULT_OPTIONS, classifyTrack(track, e, []));
+      return e.segments.filter((s) => s.coords[0][0] >= lon - 1e-9 && (c.get(s.id) ?? 0) > 0.5).length;
+    };
+
+    it("ランプで降りて並ぶ一般道を走ったら、ランプの横から先の本線は塗らない", () => {
+      const before = drive([[139.0, Y2], [139.03, Y2]], 80);
+      const last = before[before.length - 1];
+      const after = drive([[139.03, Y2], [139.031, SIDE], [139.036, SIDE], [139.045, SIDE]], 40, 400).map((p) => ({
+        ...p,
+        time: p.time! + last.time! + 1000,
+      }));
+      expect(countFrom([...before, ...after], 139.032)).toBe(0);
+      // ランプより手前の本線は走った
+      expect(countFrom(before, 139.0)).toBeGreaterThan(10);
+    });
+
+    it("GPS がランプ側に 10m ずれていても、本線を走り続けたら本線のまま", () => {
+      const track = drive([[139.0, Y2 + 0.00009], [139.06, Y2 + 0.00009]], 80);
+      expect(countFrom(track, 139.032)).toBe(e.segments.filter((s) => s.coords[0][0] >= 139.032 - 1e-9).length);
+    });
+  });
 });
