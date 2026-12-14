@@ -1,0 +1,44 @@
+# 国土地理院の道路中心線(ベクトルタイル)を都道府県ごとに取得し、リリース "gsi-roads" に gsi_NN.json.gz として置く。
+# OSM から作った国道・都道府県道のデータの抜けや種別の誤りを見つけ、補うために使う。
+name: 地理院の道路中心線を取得
+
+on:
+  workflow_dispatch:
+    inputs:
+      prefs:
+        description: "都道府県コード(空白区切り。例: 13 14)。東京都(13)は島を除いて本土だけ"
+        default: "13 14"
+  push:
+    branches: [claude/project-thread-ed1qjy]
+    paths: [.github/workflows/gsi-roads.yml, scripts/fetch_gsi_roads.py]
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFS: ${{ inputs.prefs || '13 14' }}
+        run: |
+          gh release download route-data -p prefectures.json
+          mkdir -p gsi
+          for p in $PREFS; do
+            bbox=()
+            [ "$p" = 13 ] && bbox=(--bbox 138.8,35.3,140.2,36.0)
+            python3 scripts/fetch_gsi_roads.py prefectures.json --pref "$p" "${bbox[@]}" --out-dir gsi
+          done
+          ls -lh gsi
+      - name: リリースに置く
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view gsi-roads >/dev/null 2>&1 || \
+            gh release create gsi-roads --prerelease --title "地理院の道路中心線(確認用)" \
+              --notes "国土地理院 地理院タイル(道路中心線 experimental_rdcl)を都道府県ごとにまとめたもの。出典: 国土地理院"
+          gh release upload gsi-roads gsi/*.json.gz --clobber
