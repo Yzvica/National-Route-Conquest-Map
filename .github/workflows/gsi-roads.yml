@@ -52,6 +52,16 @@ jobs:
               --notes "国土地理院 地理院タイル(道路中心線 experimental_rdcl)を都道府県ごとにまとめたもの。出典: 国土地理院"
           gh release upload gsi-roads gsi/*.json.gz --clobber
 
+      - name: 今日の日付
+        id: day
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+      - name: 今日取得した関東の OSM ファイルがあれば使う
+        id: osm-cache
+        if: inputs.check || github.event_name == 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: gsi/kanto.osm.pbf
+          key: kanto-osm-${{ steps.day.outputs.day }}
       - name: 今のデータと突き合わせる
         if: inputs.check || github.event_name == 'push'
         run: |
@@ -66,7 +76,10 @@ jobs:
           # 関東だけの OSM ファイル(約0.4GB)で十分
           for u in https://download.geofabrik.de/asia/japan/kanto-latest.osm.pbf \
                    https://download.openstreetmap.fr/extracts/asia/japan/kanto-latest.osm.pbf; do
-            curl -fL --retry 3 -sS -o kanto.osm.pbf "$u" && break
+            [ -s kanto.osm.pbf ] && break
+            echo "取得: $u"; date
+            # 1分間の平均が 1MB/s を下回ったら打ち切って次へ
+            curl -fL --retry 2 --speed-limit 1000000 --speed-time 60 -sS -o kanto.osm.pbf "$u" || rm -f kanto.osm.pbf
           done
           [ -s kanto.osm.pbf ] || bash ../scripts/download_japan.sh kanto.osm.pbf
           osmium fileinfo -g header.option.osmosis_replication_timestamp kanto.osm.pbf || true
@@ -84,3 +97,9 @@ jobs:
               --routes routes.json --expressways expressways.json --prefroads-dir prefroads --report "fill_$p.json" --write
           done
           gh release upload gsi-roads fill_*.json --clobber
+      - name: 関東の OSM ファイルをキャッシュに置く
+        if: (inputs.check || github.event_name == 'push') && steps.osm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: gsi/kanto.osm.pbf
+          key: kanto-osm-${{ steps.day.outputs.day }}
