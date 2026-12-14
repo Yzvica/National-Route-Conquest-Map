@@ -3,7 +3,7 @@ name: wiki-match-test
 on:
   push:
     branches: [claude/project-thread-ed1qjy]
-    paths: [.github/workflows/wiki-match-test.yml, scripts/wiki_match_gsi.py, scripts/_dump_missing.py]
+    paths: [.github/workflows/wiki-match-test.yml, scripts/wiki_match_gsi.py, scripts/gsi_gap_fill.py]
 permissions:
   contents: write
 jobs:
@@ -37,4 +37,13 @@ jobs:
           gh release download route-data -p routes.json -p prefroads.tar.gz --clobber
           gh release download gsi-roads -p 'fill_*.json' --clobber
           tar -xzf prefroads.tar.gz
-          cd .. && python3 scripts/_dump_missing.py && gh release upload gsi-roads gsi/missing13.json --clobber
+          gh release download route-data -p expressways.json -p prefectures.json --clobber
+          gh release download gsi-roads -p 'gsi_*.json.gz' --clobber
+          for p in 13 14; do
+            bbox=$(python3 ../scripts/fill_from_gsi.py --bbox prefectures.json $p)
+            osmium extract -b "$bbox" kanto.osm.pbf -o x.osm.pbf --overwrite
+            osmium tags-filter x.osm.pbf w/highway -o hw$p.osm.pbf --overwrite
+            python3 ../scripts/gsi_gap_fill.py --pref $p --gsi gsi_$p.json.gz --osm hw$p.osm.pbf --prefroads-dir prefroads \
+              --routes routes.json --expressways expressways.json --out gap_$p.json
+          done
+          gh release upload gsi-roads gap_*.json --clobber
