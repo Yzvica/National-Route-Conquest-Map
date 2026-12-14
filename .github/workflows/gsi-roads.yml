@@ -1,5 +1,6 @@
 # 国土地理院の道路中心線(ベクトルタイル)を都道府県ごとに取得し、リリース "gsi-roads" に gsi_NN.json.gz として置く。
-# OSM から作った国道・都道府県道のデータの抜けや種別の誤りを見つけ、補うために使う。
+# OSM から作った都道府県道のデータの抜けを見つけ、補うために使う(補うのは「国道・高速道路・都道府県道のデータを更新」の中)。
+# 「確かめる」を付けると、今の都道府県道データと突き合わせた結果をログと gsi-roads の fill_NN.json に出す(データは変えない)。
 name: 地理院の道路中心線を取得
 
 on:
@@ -8,23 +9,35 @@ on:
       prefs:
         description: "都道府県コード(空白区切り。例: 13 14)。東京都(13)は島を除いて本土だけ"
         default: "13 14"
+      fetch:
+        description: "地理院から取り直す(外すと、gsi-roads にあるものを使って確かめるだけ)"
+        type: boolean
+        default: true
+      check:
+        description: "今の都道府県道データと突き合わせて、抜けの一覧を出す"
+        type: boolean
+        default: true
   push:
     branches: [claude/project-thread-ed1qjy]
-    paths: [.github/workflows/gsi-roads.yml, scripts/fetch_gsi_roads.py]
+    paths: [.github/workflows/gsi-roads.yml, scripts/fill_from_gsi.py]
 
 permissions:
   contents: write
 
 jobs:
-  fetch:
+  run:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PREFS: ${{ inputs.prefs || '13 14' }}
     steps:
       - uses: actions/checkout@v4
-      - name: 取得
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREFS: ${{ inputs.prefs || '13 14' }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 地理院から取得
+        if: inputs.fetch
         run: |
           gh release download route-data -p prefectures.json
           mkdir -p gsi
@@ -34,11 +47,35 @@ jobs:
             python3 scripts/fetch_gsi_roads.py prefectures.json --pref "$p" "${bbox[@]}" --out-dir gsi
           done
           ls -lh gsi
-      - name: リリースに置く
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
           gh release view gsi-roads >/dev/null 2>&1 || \
-            gh release create gsi-roads --prerelease --title "地理院の道路中心線(確認用)" \
+            gh release create gsi-roads --prerelease --title "地理院の道路中心線" \
               --notes "国土地理院 地理院タイル(道路中心線 experimental_rdcl)を都道府県ごとにまとめたもの。出典: 国土地理院"
           gh release upload gsi-roads gsi/*.json.gz --clobber
+
+      - name: 今のデータと突き合わせる
+        if: inputs.check || github.event_name == 'push'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+          pip install osmium shapely
+          mkdir -p gsi && cd gsi
+          for p in $PREFS; do
+            [ -f "gsi_$p.json.gz" ] || gh release download gsi-roads -p "gsi_$p.json.gz" --clobber
+          done
+          gh release download route-data -p prefectures.json -p routes.json -p expressways.json -p prefroads.tar.gz --clobber
+          tar -xzf prefroads.tar.gz
+          # 関東だけの OSM ファイル(約0.4GB)で十分
+          curl -fL --retry 3 -sS -o kanto.osm.pbf https://download.geofabrik.de/asia/japan/kanto-latest.osm.pbf
+          for p in $PREFS; do
+            bbox=$(python3 -c "
+          import json,sys
+          f=[f for f in json.load(open('prefectures.json'))['features'] if f['properties']['code']==int(sys.argv[1])][0]
+          g=f['geometry']; rs=[g['coordinates'][0]] if g['type']=='Polygon' else [q[0] for q in g['coordinates']]
+          pts=[p for r in rs for p in r if p[1]>34.9]
+          print(f'{min(p[0] for p in pts)-0.02},{min(p[1] for p in pts)-0.02},{max(p[0] for p in pts)+0.02},{max(p[1] for p in pts)+0.02}')" "$p")
+            echo "範囲 $bbox"
+            osmium extract -b "$bbox" kanto.osm.pbf -o "x$p.osm.pbf" --overwrite
+            osmium tags-filter "x$p.osm.pbf" w/highway -o "hw$p.osm.pbf" --overwrite
+            python3 ../scripts/fill_from_gsi.py --gsi "gsi_$p.json.gz" --osm "hw$p.osm.pbf" --prefectures prefectures.json \
+              --routes routes.json --expressways expressways.json --prefroads-dir prefroads --report "fill_$p.json" --write
+          done
+          gh release upload gsi-roads fill_*.json --clobber
