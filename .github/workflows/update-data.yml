@@ -152,13 +152,13 @@ jobs:
             wiki=()
             if [ -s wiki_prefroads.json ]; then wiki=(--wiki wiki_prefroads.json --munis muni.osm.pbf); else echo "Wikipedia の一覧が無いので、一覧での確かめはしません"; fi
             python3 scripts/build_pref_roads.py prefroad.osm.pbf kokudo.osm.pbf pref.osm.pbf --fallback prefectures-prev.json --out-dir prefroads "${wiki[@]}"
-            # 国土地理院の道路中心線(リリース gsi-roads。「地理院の道路中心線を取得」で作る)で都道府県道とされているのに
-            # 上で作ったデータに無い道を、番号がわかるものだけ補う(OSM の番号か、両端が同じ路線につながる途中の抜け)
+            # 国土地理院の道路中心線との突き合わせ(「地理院の道路中心線を取得」の「確かめる」でリリース gsi-roads に置いた
+            # fill_NN.json・gap_NN.json)で見つけた、番号が確かな抜けと路線の途中の切れ目を足す
             mkdir -p gsi
-            if gh release download gsi-roads -p 'gsi_*.json.gz' -D gsi --clobber; then
-              bash scripts/gsi_fill.sh japan.osm.pbf prefectures-prev.json routes.json expressways.json prefroads gsi --write
+            if gh release download gsi-roads -p 'fill_*.json' -p 'gap_*.json' -D gsi --clobber; then
+              python3 scripts/apply_gsi_fill.py --dir gsi --prefroads-dir prefroads --routes routes.json --expressways expressways.json
             else
-              echo "地理院のデータ(リリース gsi-roads)が無いので、補いません"
+              echo "地理院との突き合わせ(リリース gsi-roads)が無いので、補いません"
             fi
           fi
           # 道どうしが本当につながっている所(交差点の点・ランプ)をナビ用に書き込む。立体交差では曲がれないようにするため。

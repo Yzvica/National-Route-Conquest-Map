@@ -20,7 +20,7 @@ on:
         default: true
   push:
     branches: [claude/project-thread-ed1qjy]
-    paths: [.github/workflows/gsi-roads.yml]
+    paths: [.github/workflows/gsi-roads.yml, scripts/fill_from_gsi.py]
 
 permissions:
   contents: write
@@ -48,7 +48,7 @@ jobs:
 
   fetch:
     needs: plan
-    if: inputs.fetch || github.event_name == 'push'
+    if: inputs.fetch
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -100,7 +100,7 @@ jobs:
 
   check:
     needs: [plan, fetch, osm]
-    if: always() && (inputs.check || github.event_name == 'push') && needs.osm.result == 'success'
+    if: always() && (inputs.check || github.event_name == 'push') && needs.osm.result == 'success' && needs.fetch.result != 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:

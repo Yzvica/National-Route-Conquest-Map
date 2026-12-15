@@ -284,7 +284,11 @@ def main() -> None:
 
     if args.report:
         json.dump([{k: v for k, v in r.items() if k != "pieces"} |
-                   {"coords": [[rnd(c) for c in p["coords"]] for p in r["pieces"]]} for r in results],
+                   {"coords": [[rnd(c) for c in p["coords"]] for p in r["pieces"]],
+                    # 足す線(林道・通行できない道を除いたもの)。apply_gsi_fill.py がデータ更新のときに使う
+                    "add": [[rnd(c) for c in p["coords"]] for p in r["pieces"]
+                            if r["key"] and p["w"]["hw"] not in NOT_COUNTED_HIGHWAYS
+                            and not CLOSED_NAME.search(p["w"]["name"])]} for r in results],
                   open(args.report, "w", encoding="utf-8"), ensure_ascii=False)
 
     if not args.write or not added:
