@@ -295,7 +295,7 @@ def main() -> None:
     by_ref: dict[str, list] = defaultdict(list)
     for s in ourp_all:
         for k in s["routes"]:
-            by_ref[k.split("-")[1]].append((k, s["coords"][len(s["coords"]) // 2]))
+            by_ref[k.split("-")[-1]].append((k, s["coords"][len(s["coords"]) // 2]))
 
     def ref_key(ref: str, near_pt) -> tuple[str | None, str]:
         """OSM の番号 ref を路線キーにする。近くに同じ番号の路線があればそれ、無ければこの都道府県の番号(今のデータにあるときだけ)"""
@@ -306,7 +306,7 @@ def main() -> None:
                 best, best_d = k, d
         if best:
             return best, "osm"
-        k = f"{code}-{ref}"
+        k = f"{code}-{ref}" if args.kind == "P" else ref
         return (k, "osm") if k in known else (None, f"一覧に無い番号 {k}")
 
     results = []
