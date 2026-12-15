@@ -19,6 +19,10 @@ for f in "${files[@]}"; do
   python3 "$here/fill_from_gsi.py" --gsi "$f" --osm "$gsi/hw.osm.pbf" --prefectures "$prefs_json" \
     --routes "$routes" --expressways "$expressways" --prefroads-dir "$prefroads" \
     --report "$gsi/fill_$(printf %02d "$code").json" "$@"
+  # 国道の旧道(地理院では国道で、今は国道でない道)を探す。データは変えず、old_NN.json に書くだけ
+  python3 "$here/fill_from_gsi.py" --kind K --gsi "$f" --osm "$gsi/hw.osm.pbf" --prefectures "$prefs_json" \
+    --routes "$routes" --expressways "$expressways" --prefroads-dir "$prefroads" \
+    --report "$gsi/old_$(printf %02d "$code").json"
   # 路線の途中の切れ目を、地理院の県道の線に沿ってつなぐ(試しはしない)
   python3 "$here/gsi_gap_fill.py" --pref "$code" --gsi "$f" --osm "$gsi/hw.osm.pbf" --prefroads-dir "$prefroads" \
     --routes "$routes" --expressways "$expressways" --out "$gsi/gap_$(printf %02d "$code").json" --tests 0 "$@"

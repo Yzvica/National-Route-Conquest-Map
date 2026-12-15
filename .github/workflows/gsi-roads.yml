@@ -1,10 +1,13 @@
 # 国土地理院の道路中心線(ベクトルタイル)を都道府県ごとに取得し、リリース "gsi-roads" に gsi_NN.json.gz として置く。
 # OSM から作った都道府県道のデータの抜けを見つけ、補うために使う(補うのは「国道・高速道路・都道府県道のデータを更新」の中)。
 # 取るタイルは、今のデータ(国道・高速・都道府県道)の線の近くだけ(全国で約134万枚)。地理院に負担をかけないよう、同時に取るのは3県まで。
-# 「確かめる」を付けると、今のデータと突き合わせた結果(sum_NN / fill_NN / gap_NN.json)も gsi-roads に置く(データは変えない)。
+# 「確かめる」を付けると、今のデータと突き合わせた結果(sum_NN / fill_NN / gap_NN / old_NN.json)も gsi-roads に置く(データは変えない)。
 name: 地理院の道路中心線を取得
 
 on:
+  push:
+    branches: [claude/project-thread-ed1qjy]
+    paths: [.github/workflows/gsi-roads.yml]
   workflow_dispatch:
     inputs:
       prefs:
@@ -33,7 +36,7 @@ jobs:
     steps:
       - id: p
         env:
-          PREFS: ${{ inputs.prefs }}
+          PREFS: ${{ inputs.prefs || (github.event_name == 'push' && '13 14 3') || '' }}
         run: |
           [ -n "$PREFS" ] || PREFS=$(seq 1 47 | tr '\n' ' ')
           echo "prefs=$(python3 -c "import json,sys;print(json.dumps([int(x) for x in sys.argv[1:]]))" $PREFS)" >> "$GITHUB_OUTPUT"
@@ -71,7 +74,7 @@ jobs:
 
   osm:
     needs: plan
-    if: inputs.check
+    if: inputs.check || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -97,7 +100,7 @@ jobs:
 
   check:
     needs: [plan, fetch, osm]
-    if: always() && inputs.check && needs.osm.result == 'success' && needs.fetch.result != 'failure'
+    if: always() && (inputs.check || github.event_name == 'push') && needs.osm.result == 'success' && needs.fetch.result != 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -140,4 +143,4 @@ jobs:
           s["km_before"], s["km_after"] = float(sys.argv[2]), float(sys.argv[3])
           json.dump(s, open(f"gsi/sum_{nn}.json", "w"), ensure_ascii=False)
           PY
-          gh release upload gsi-roads gsi/sum_$NN.json gsi/fill_$NN.json gsi/gap_$NN.json --clobber
+          gh release upload gsi-roads gsi/sum_$NN.json gsi/fill_$NN.json gsi/gap_$NN.json gsi/old_$NN.json --clobber

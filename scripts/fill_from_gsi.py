@@ -70,13 +70,100 @@ def read_osm(path: str):
             coords = [(n.lon, n.lat) for n in w.nodes if n.location.valid()]
             if len(coords) < 2:
                 return
-            self.ways.append({"id": w.id, "hw": hw, "coords": coords, "ref": w.tags.get("ref", ""),
-                              "name": w.tags.get("name", ""), "oneway": w.tags.get("oneway") in ("yes", "1", "-1"),
+            t = w.tags
+            self.ways.append({"id": w.id, "hw": hw, "coords": coords, "ref": t.get("ref", ""),
+                              "name": t.get("name", ""),
+                              "oldnames": " ".join(t.get(k, "") for k in ("name", "old_name", "alt_name", "loc_name")),
+                              "old_ref": t.get("old_ref", ""), "old_hw": t.get("old_highway") or t.get("was:highway") or "", "oneway": w.tags.get("oneway") in ("yes", "1", "-1"),
                               "tunnel": w.tags.get("tunnel") not in (None, "no")})
 
     h = H()
     h.apply_file(path, locations=True, idx="flex_mem")
     return h.ways
+
+
+OLD_NATIONAL = [re.compile(r"旧国道\s*(\d{1,3})\s*号"), re.compile(r"旧\s*(?:国道|R)\s*(\d{1,3})\s*号?"),
+                re.compile(r"国道\s*(\d{1,3})\s*号線?\s*[(（]?\s*旧道")]
+OLD_PREF = [re.compile(r"旧\s*(?:\S{1,3}?[都道府県])?[都道府県]道\s*(\d{1,3})\s*号"),
+            re.compile(r"[都道府県]道\s*(\d{1,3})\s*号線?\s*[(（]?\s*旧道")]
+LINE_OLD = re.compile(r"(\S+?線)\s*[(（]?\s*旧道")
+
+
+def route_components(segs: list[dict]) -> dict[tuple[str, str], int]:
+    """路線ごとに、端どうしが 40m 以内でつながる区間のまとまり。(路線, 区間 id) → まとまりの番号"""
+    by = defaultdict(list)
+    for s in segs:
+        for k in s["routes"]:
+            by[k].append(s)
+    out = {}
+    for k, ss in by.items():
+        par = list(range(len(ss)))
+
+        def f(i):
+            while par[i] != i:
+                par[i] = par[par[i]]
+                i = par[i]
+            return i
+        grid = defaultdict(list)
+        for i, s in enumerate(ss):
+            for p in (s["coords"][0], s["coords"][-1]):
+                grid[(int(p[0] / 0.0005), int(p[1] / 0.0005))].append((p, i))
+        for (cx, cy), items in list(grid.items()):
+            for p, i in items:
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        for q, j in grid.get((cx + dx, cy + dy), ()):
+                            if f(i) != f(j) and dist(p, q) < 40:
+                                par[f(i)] = f(j)
+        for i, s in enumerate(ss):
+            out[(k, s["id"])] = f(i)
+    return out
+
+
+def old_route(grp, ends: Counter, parallel: set, names: str, code: int, kind: str, known: set,
+              pdata: dict | None) -> str | None:
+    """旧道として別枠に入れるなら、その路線。名前・old_ref・今の路線と並んでいること(両端が同じまとまり)で決める"""
+    is_old_name = bool(OLD_NAME.search(names))
+    # 名前・old_ref の番号
+    for p in grp:
+        w = p["w"]
+        text = w["oldnames"]
+        pats = OLD_NATIONAL if kind == "K" else OLD_PREF
+        for pat in pats:
+            m = pat.search(text)
+            if m:
+                k = m.group(1).lstrip("0") if kind == "K" else f"{code}-{int(m.group(1))}"
+                if k in known:
+                    return k
+        oh = w["old_hw"].split(";")
+        for r in w["old_ref"].split(";"):
+            r = r.strip()
+            mk = re.fullmatch(r"(?:国道|R)\s*(\d{1,3})\s*号?", r) if kind == "K" else re.fullmatch(r"(?:\S{1,3}?[都道府県]道)?\s*(\d{1,3})\s*号?", r)
+            if not mk:
+                continue
+            if kind == "K" and not r.startswith(("国道", "R")) and "trunk" not in oh:
+                continue
+            if kind == "P" and not ("primary" in oh or "secondary" in oh or "道" in r):
+                continue
+            k = str(int(mk.group(1))) if kind == "K" else f"{code}-{int(mk.group(1))}"
+            if k in known:
+                return k
+        if kind == "P" and pdata and is_old_name:
+            m = LINE_OLD.search(text)
+            if m:
+                hits = [k for k, v in pdata["routes"].items() if m.group(1) in v.get("name", "")]
+                if len(hits) == 1:
+                    return hits[0]
+    # 今の路線と並んでいる(両端が同じ路線の同じまとまり)。今もその番号の ref が付いている道(上下線の片側など)は除く
+    if len(parallel) == 1:
+        k = next(iter(parallel))
+        num = k.split("-")[-1]
+        if not any(num in [r.strip() for r in p["w"]["ref"].split(";")] for p in grp):
+            return k
+    # 名前に「旧」があり、触れている路線が1つだけ
+    if is_old_name and len(ends) == 1:
+        return next(iter(ends))
+    return None
 
 
 def pref_bbox(prefectures: str, code: int) -> str:
@@ -100,6 +187,8 @@ def main() -> None:
     ap.add_argument("--prefroads-dir", required=True, type=Path)
     ap.add_argument("--report", help="抜けの一覧(補ったもの・番号不明)を JSON で書く")
     ap.add_argument("--write", action="store_true", help="prefroads/NN.json に補った区間を足す")
+    ap.add_argument("--kind", choices=["P", "K"], default="P",
+                    help="P: 都道府県道(抜けを補い、旧道も探す) / K: 国道(旧道だけ探す。--report に old 付きで書く)")
     args = ap.parse_args()
 
     g = json.load(gzip.open(args.gsi, "rt", encoding="utf-8"))
@@ -112,10 +201,10 @@ def main() -> None:
     def in_pref(p) -> bool:
         return any(inside(p, r) for r in rings)
 
-    # 地理院の都道府県道の線
+    # 地理院の都道府県道(K のときは国道)の線
     gp = Index(kx, ky)
     for pi, c in g["lines"]:
-        if gsi_kind(g["props"][pi]) == "P":
+        if gsi_kind(g["props"][pi]) == args.kind:
             gp.add(c, pi)
 
     # こちらのデータ
@@ -123,14 +212,21 @@ def main() -> None:
     pdata = json.load(open(pref_path, encoding="utf-8"))
     ours = Index(kx, ky)
     ourp = Index(kx, ky)
-    ourp_all = list(pdata["segments"])
+    ourp_all = list(pdata["segments"]) if args.kind == "P" else []
+    natp: list[dict] = []
+    nat_routes: set[str] = set()
     for path in (args.routes, args.expressways):
         for s in json.load(open(path, encoding="utf-8"))["segments"]:
             ours.add(s["coords"], s["id"])
+            if args.kind == "K" and path == args.routes and not set(s["cats"]) & {"old", "dotted", "ferry"}:
+                nat_routes.update(s["routes"])
+                if abs(s["coords"][0][1] - g["lines"][0][1][0][1]) < 2 and abs(s["coords"][0][0] - g["lines"][0][1][0][0]) < 2:
+                    natp.append(s)
     cat_of: dict[str, Counter] = defaultdict(Counter)
     for s in pdata["segments"]:
         ours.add(s["coords"], s["id"])
-        ourp.add(s["coords"], s)
+        if args.kind == "P":
+            ourp.add(s["coords"], s)
         for k in s["routes"]:
             cat_of[k][s["cats"][0]] += s["len"]
     # 隣の都道府県の県道も(境目の路線をつなぐため)
@@ -140,8 +236,13 @@ def main() -> None:
                 c = s["coords"]
                 if abs(c[0][0] - g["lines"][0][1][0][0]) < 2 and abs(c[0][1] - g["lines"][0][1][0][1]) < 2:
                     ours.add(c, s["id"])
-                    ourp.add(c, s)
-                    ourp_all.append(s)
+                    if args.kind == "P":
+                        ourp.add(c, s)
+                        ourp_all.append(s)
+    for s in natp:
+        ourp.add(s["coords"], s)
+        ourp_all.append(s)
+    comp_of = route_components(ourp_all)
 
     # OSM の道のうち、地理院の県道に沿っていて、こちらのデータに無い部分を切り出す
     ways = read_osm(args.osm)
@@ -189,7 +290,7 @@ def main() -> None:
     for i in range(len(pieces)):
         groups[find(i)].append(pieces[i])
 
-    known = set(pdata["routes"])
+    known = set(pdata["routes"]) if args.kind == "P" else nat_routes
     # 番号ごとの区間の場所(隣の県の同じ番号の路線と見分けるため)
     by_ref: dict[str, list] = defaultdict(list)
     for s in ourp_all:
@@ -212,13 +313,30 @@ def main() -> None:
     for grp in groups.values():
         length = sum(dist(a, b) for p in grp for a, b in zip(p["coords"], p["coords"][1:]))
         names = " ".join(p["w"]["name"] for p in grp)
-        skip = ("旧道" if OLD_NAME.search(names) else
+        # 端が触れる路線と、その路線のつながり(成分)。同じ成分の2か所に触れていれば、今の路線と並ぶ別の道(旧道など)
+        ends = Counter()
+        comps = defaultdict(set)
+        for p in grp:
+            for e in (p["coords"][0], p["coords"][-1]):
+                ks = set()
+                for _, s in ourp.near(e, END_TOUCH):
+                    for k in s["routes"]:
+                        ks.add(k)
+                        comps[k].add(comp_of.get((k, s["id"])))
+                for k in ks:
+                    ends[k] += 1
+        parallel = {k for k, n in ends.items() if n >= 2 and len(comps[k]) == 1}
+        old_key = old_route(grp, ends, parallel, names, code, args.kind, known, pdata if args.kind == "P" else None)
+        skip = ("旧道" if OLD_NAME.search(names) or old_key else
                 "通行できない区間" if CLOSED_NAME.search(names) else
-                "林道・私道など" if all(p["w"]["hw"] in NOT_COUNTED_HIGHWAYS for p in grp) else None)
+                "林道・私道など" if all(p["w"]["hw"] in NOT_COUNTED_HIGHWAYS for p in grp) else
+                "国道(旧道だけ探す)" if args.kind == "K" else None)
+        if old_key and (CLOSED_NAME.search(names) or all(p["w"]["hw"] in NOT_COUNTED_HIGHWAYS for p in grp)):
+            old_key = None
         if skip:
             w0 = max(grp, key=lambda p: len(p["coords"]))["w"]
-            results.append({"key": None, "how": None, "why": skip, "len": round(length),
-                            "at": [round(grp[0]["coords"][0][1], 5), round(grp[0]["coords"][0][0], 5)], "touch": {},
+            results.append({"key": None, "how": None, "why": skip, "old": old_key, "len": round(length),
+                            "at": [round(grp[0]["coords"][0][1], 5), round(grp[0]["coords"][0][0], 5)], "touch": dict(ends),
                             "pieces": grp, "way": w0["id"],
                             "osm": sorted({f"{p['w']['hw']}:{p['w']['name'] or '-'}:{p['w']['ref'] or '-'}" for p in grp})[:6]})
             continue
@@ -242,25 +360,17 @@ def main() -> None:
             mid_pt = grp[0]["coords"][len(grp[0]["coords"]) // 2]
             key, why = ref_key(votes.most_common(1)[0][0], mid_pt)
             how = "osm" if key else None
-        # 2. 両端が同じ路線につながる
-        ends = Counter()
-        for p in grp:
-            for e in (p["coords"][0], p["coords"][-1]):
-                ks = set()
-                for _, s in ourp.near(e, END_TOUCH):
-                    ks.update(s["routes"])
-                for k in ks:
-                    ends[k] += 1
+        # 2. 両端が同じ路線の、別々のまとまりにつながる(路線の途中が抜けている)
         if key and int(key.split("-")[0]) != code:
             key, how, why = None, None, f"隣の都道府県の路線 {key}"
         if not key and not why and all(p["w"]["hw"] in ENDS_HIGHWAYS for p in grp):
-            two = [k for k, n in ends.items() if n >= 2]
+            two = [k for k, n in ends.items() if n >= 2 and k not in parallel]
             if len(two) == 1:
                 key, how = two[0], "ends"
         if not key and not why:
             why = "番号の手がかりなし"
         w0 = max(grp, key=lambda p: len(p["coords"]))["w"]
-        results.append({"key": key, "how": how, "why": why, "len": round(length), "at": [round(grp[0]["coords"][0][1], 5),
+        results.append({"key": key, "how": how, "why": why, "old": None, "len": round(length), "at": [round(grp[0]["coords"][0][1], 5),
                         round(grp[0]["coords"][0][0], 5)], "touch": dict(ends), "pieces": grp,
                         "osm": sorted({f"{p['w']['hw']}:{p['w']['name'] or '-'}:{p['w']['ref'] or '-'}" for p in grp})[:6],
                         "way": w0["id"]})
@@ -273,6 +383,8 @@ def main() -> None:
     print(f"  番号がわかった {len(added)} か所 {km(added):.1f}km(OSM の番号 {km([r for r in added if r['how'] == 'osm']):.1f}km"
           f" / 両端のつながり {km([r for r in added if r['how'] == 'ends']):.1f}km)"
           f"・うち今のデータに無い路線 {sorted({r['key'] for r in added if r['key'] not in known})}", file=sys.stderr)
+    olds = [r for r in results if r.get("old")]
+    print(f"  旧道として別枠にする {len(olds)} か所 {km(olds):.1f}km", file=sys.stderr)
     why = defaultdict(list)
     for r in unknown:
         why[r["why"].split(" ")[0]].append(r)
@@ -288,10 +400,13 @@ def main() -> None:
                     # 足す線(林道・通行できない道を除いたもの)。apply_gsi_fill.py がデータ更新のときに使う
                     "add": [[rnd(c) for c in p["coords"]] for p in r["pieces"]
                             if r["key"] and p["w"]["hw"] not in NOT_COUNTED_HIGHWAYS
-                            and not CLOSED_NAME.search(p["w"]["name"])]} for r in results],
+                            and not CLOSED_NAME.search(p["w"]["name"])],
+                    # 旧道として別枠で足す線
+                    "add_old": [[rnd(c) for c in p["coords"]] for p in r["pieces"]
+                                if r.get("old") and p["w"]["hw"] not in NOT_COUNTED_HIGHWAYS]} for r in results],
                   open(args.report, "w", encoding="utf-8"), ensure_ascii=False)
 
-    if not args.write or not added:
+    if not args.write or not added or args.kind != "P":
         return
     segs, raw, oneway = [], {}, set()
     used = Counter()

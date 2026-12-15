@@ -313,8 +313,16 @@ def main() -> None:
         add_segments(args.prefroads_dir, pdata, code, [(o["key"], r) for o in ok for r in o["coords"]])
 
 
-def add_segments(prefroads_dir: Path, pdata: dict, code: int, pieces: list) -> None:
-    """(路線, 線) を区間にして足す。区間 id は "q<番号>-<n>"、"src": "gsi" """
+def stable_id(key: str, coords) -> int:
+    """作り直しても変わらない区間の番号(記録は区間 id で持つので、同じ線なら同じ id にする)"""
+    import zlib
+    a, b = coords[0], coords[-1]
+    return zlib.crc32(f"{key}:{a[0]:.5f},{a[1]:.5f}:{b[0]:.5f},{b[1]:.5f}".encode())
+
+
+def add_segments(prefroads_dir: Path, pdata: dict, code: int, pieces: list, cats: list[str] | None = None,
+                 prefix: str = "q") -> None:
+    """(路線, 線) を区間にして足す。区間 id は "<prefix><番号>-<n>"、"src": "gsi"。cats を渡すとその種別(旧道 ["old"] など)"""
     from build_routes import SEGMENT_LENGTH, SIMPLIFY_METERS, rnd, simplify, split_line
     from collections import Counter
     from build_pref_roads import cells_of
@@ -330,7 +338,7 @@ def add_segments(prefroads_dir: Path, pdata: dict, code: int, pieces: list) -> N
         for j, piece in enumerate(split_line([tuple(c) for c in coords], SEGMENT_LENGTH)):
             length = round(sum(dist(piece[x - 1], piece[x]) for x in range(1, len(piece))), 1)
             cat = cat_of[k].most_common(1)[0][0] if cat_of[k] else "general"
-            pdata["segments"].append({"id": f"q{i}-{j}", "routes": [k], "len": length, "cats": [cat], "pref": code,
+            pdata["segments"].append({"id": f"{prefix}{stable_id(k, coords)}-{j}", "routes": [k], "len": length, "cats": cats or [cat], "pref": code,
                                       "coords": [rnd(p) for p in simplify(piece, SIMPLIFY_METERS)], "src": "gsi"})
             n += 1
     path = prefroads_dir / f"{code:02d}.json"
@@ -343,7 +351,7 @@ def add_segments(prefroads_dir: Path, pdata: dict, code: int, pieces: list) -> N
     e["bytes"] = len(body.encode())
     e["cells"] = cells_of(pdata["segments"])
     idx_path.write_text(json.dumps(idx, ensure_ascii=False, separators=(",", ":")))
-    print(f"  切れ目の区間 {n} を足しました → {path}(計 {e['km']}km)", file=sys.stderr)
+    print(f"  {'旧道' if cats else '切れ目'}の区間 {n} を足しました → {path}(計 {e['km']}km)", file=sys.stderr)
 
 
 if __name__ == "__main__":
