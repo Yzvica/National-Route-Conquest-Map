@@ -96,6 +96,9 @@ def add_national_old(args, rdata: dict, others: list) -> None:
     from build_routes import SEGMENT_LENGTH, SIMPLIFY_METERS, dist, rnd, simplify, split_line
 
     known = {k for s in rdata["segments"] for k in s["routes"]}
+    # 都道府県道の線(一度だけ読む。県ごとに全部読み直すと全国で何十分もかかる)
+    pref_lines = [s["coords"] for pf in sorted(args.prefroads_dir.glob("[0-9][0-9].json"))
+                  for s in json.load(open(pf, encoding="utf-8"))["segments"]]
     added = 0.0
     n = 0
     for f in sorted(args.dir.glob("old_[0-9][0-9].json")):
@@ -109,10 +112,9 @@ def add_national_old(args, rdata: dict, others: list) -> None:
         for c in others:
             if abs(c[0][1] - lat0) < 3:
                 ours.add(c, 1)
-        for pf in args.prefroads_dir.glob("[0-9][0-9].json"):
-            for s in json.load(open(pf, encoding="utf-8"))["segments"]:
-                if abs(s["coords"][0][1] - lat0) < 3:
-                    ours.add(s["coords"], 1)
+        for c in pref_lines:
+            if abs(c[0][1] - lat0) < 3:
+                ours.add(c, 1)
         for i, (k, c) in enumerate(items):
             if k not in known or len(c) < 2:
                 continue

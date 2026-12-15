@@ -5,9 +5,6 @@
 name: 地理院の道路中心線を取得
 
 on:
-  push:
-    branches: [claude/project-thread-ed1qjy]
-    paths: [.github/workflows/gsi-roads.yml]
   workflow_dispatch:
     inputs:
       prefs:
@@ -36,7 +33,7 @@ jobs:
     steps:
       - id: p
         env:
-          PREFS: ${{ inputs.prefs || (github.event_name == 'push' && '13 14 3') || '' }}
+          PREFS: ${{ inputs.prefs }}
         run: |
           [ -n "$PREFS" ] || PREFS=$(seq 1 47 | tr '\n' ' ')
           echo "prefs=$(python3 -c "import json,sys;print(json.dumps([int(x) for x in sys.argv[1:]]))" $PREFS)" >> "$GITHUB_OUTPUT"
@@ -74,7 +71,7 @@ jobs:
 
   osm:
     needs: plan
-    if: inputs.check || github.event_name == 'push'
+    if: inputs.check
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -100,7 +97,7 @@ jobs:
 
   check:
     needs: [plan, fetch, osm]
-    if: always() && (inputs.check || github.event_name == 'push') && needs.osm.result == 'success' && needs.fetch.result != 'failure'
+    if: always() && (inputs.check) && needs.osm.result == 'success' && needs.fetch.result != 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
