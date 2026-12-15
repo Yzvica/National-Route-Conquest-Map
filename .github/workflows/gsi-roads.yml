@@ -18,9 +18,6 @@ on:
         description: "今のデータと突き合わせて、抜けの一覧や国道の一致具合を出す"
         type: boolean
         default: true
-  push:
-    branches: [claude/project-thread-ed1qjy]
-    paths: [.github/workflows/gsi-roads.yml, scripts/fill_from_gsi.py]
 
 permissions:
   contents: write
@@ -74,7 +71,7 @@ jobs:
 
   osm:
     needs: plan
-    if: inputs.check || github.event_name == 'push'
+    if: inputs.check
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -100,7 +97,7 @@ jobs:
 
   check:
     needs: [plan, fetch, osm]
-    if: always() && (inputs.check || github.event_name == 'push') && needs.osm.result == 'success' && needs.fetch.result != 'failure'
+    if: always() && inputs.check && needs.osm.result == 'success' && needs.fetch.result != 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
