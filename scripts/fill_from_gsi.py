@@ -86,7 +86,7 @@ OLD_NATIONAL = [re.compile(r"旧国道\s*(\d{1,3})\s*号"), re.compile(r"旧\s*(
                 re.compile(r"国道\s*(\d{1,3})\s*号線?\s*[(（]?\s*旧道")]
 OLD_PREF = [re.compile(r"旧\s*(?:\S{1,3}?[都道府県])?[都道府県]道\s*(\d{1,3})\s*号"),
             re.compile(r"[都道府県]道\s*(\d{1,3})\s*号線?\s*[(（]?\s*旧道")]
-LINE_OLD = re.compile(r"(\S+?線)\s*[(（]?\s*旧道")
+LINE_OLD = re.compile(r"(\S+?線)\s*[(（]?\s*旧道|旧\s*(\S+?線)")
 
 
 def route_components(segs: list[dict]) -> dict[tuple[str, str], int]:
@@ -151,11 +151,12 @@ def old_route(grp, ends: Counter, parallel: set, names: str, code: int, kind: st
         if kind == "P" and pdata and is_old_name:
             m = LINE_OLD.search(text)
             if m:
-                hits = [k for k, v in pdata["routes"].items() if m.group(1) in v.get("name", "")]
+                line = m.group(1) or m.group(2)
+                hits = [k for k, v in pdata["routes"].items() if line in v.get("name", "")]
                 if len(hits) == 1:
                     return hits[0]
                 # 路線名に「〇〇線」が無いときは、OSM で同じ名前の道に付いている番号
-                refs = (line_ref or {}).get(m.group(1))
+                refs = (line_ref or {}).get(line)
                 if refs:
                     ref, n = refs.most_common(1)[0]
                     k = f"{code}-{ref}"

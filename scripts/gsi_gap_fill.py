@@ -347,7 +347,7 @@ def add_segments(prefroads_dir: Path, pdata: dict, code: int, pieces: list, cats
     idx_path = prefroads_dir / "index.json"
     idx = json.load(open(idx_path, encoding="utf-8"))
     e = idx["prefs"][str(code)]
-    e["km"] = round(sum(s["len"] * (0.5 if "pair" in s else 1) for s in pdata["segments"]) / 1000, 1)
+    e["km"] = round(sum(s["len"] * (0.5 if "pair" in s else 1) for s in pdata["segments"] if "old" not in s["cats"]) / 1000, 1)
     e["bytes"] = len(body.encode())
     e["cells"] = cells_of(pdata["segments"])
     idx_path.write_text(json.dumps(idx, ensure_ascii=False, separators=(",", ":")))
