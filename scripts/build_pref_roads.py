@@ -484,6 +484,8 @@ def build(ways: list[dict], shapes: dict[int, shapely.Geometry], wiki: dict | No
         for names in (rel_names[key], way_names[key]):
             if names:
                 name = names.most_common(1)[0][0]
+                # OSM で「神奈川県道13号神奈川県道13号横浜生田線」のように番号が2回入っていることがある
+                name = re.sub(r"^(\S+?\d+号)\1", r"\1", name)
                 hit = re.search(rf"(?<!\d){ref}号", name)
                 if not hit:
                     return f"{base} {name}"

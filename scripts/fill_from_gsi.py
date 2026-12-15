@@ -121,7 +121,7 @@ def route_components(segs: list[dict]) -> dict[tuple[str, str], int]:
 
 
 def old_route(grp, ends: Counter, parallel: set, names: str, code: int, kind: str, known: set,
-              pdata: dict | None) -> str | None:
+              pdata: dict | None, line_ref: dict | None = None) -> str | None:
     """旧道として別枠に入れるなら、その路線。名前・old_ref・今の路線と並んでいること(両端が同じまとまり)で決める"""
     is_old_name = bool(OLD_NAME.search(names))
     # 名前・old_ref の番号
@@ -154,6 +154,13 @@ def old_route(grp, ends: Counter, parallel: set, names: str, code: int, kind: st
                 hits = [k for k, v in pdata["routes"].items() if m.group(1) in v.get("name", "")]
                 if len(hits) == 1:
                     return hits[0]
+                # 路線名に「〇〇線」が無いときは、OSM で同じ名前の道に付いている番号
+                refs = (line_ref or {}).get(m.group(1))
+                if refs:
+                    ref, n = refs.most_common(1)[0]
+                    k = f"{code}-{ref}"
+                    if k in known and n >= 0.8 * sum(refs.values()):
+                        return k
     # 今の路線と並んでいる(両端が同じ路線の同じまとまり)。今もその番号の ref が付いている道(上下線の片側など)は除く
     if len(parallel) == 1:
         k = next(iter(parallel))
@@ -246,6 +253,14 @@ def main() -> None:
 
     # OSM の道のうち、地理院の県道に沿っていて、こちらのデータに無い部分を切り出す
     ways = read_osm(args.osm)
+    # 「〇〇線」という名前の道に付いている番号(「〇〇線旧道」を路線に結びつけるため)
+    line_ref: dict[str, Counter] = defaultdict(Counter)
+    for w in ways:
+        m = re.search(r"(\S+?線)$", w["name"])
+        if m and not OLD_NAME.search(w["name"]):
+            for r in w["ref"].split(";"):
+                if NUMERIC_REF.match(r.strip()):
+                    line_ref[m.group(1)][str(int(r))] += 1
     pieces = []  # {"w": way, "coords": [...]}
     for w in ways:
         c = w["coords"]
@@ -326,7 +341,8 @@ def main() -> None:
                 for k in ks:
                     ends[k] += 1
         parallel = {k for k, n in ends.items() if n >= 2 and len(comps[k]) == 1}
-        old_key = old_route(grp, ends, parallel, names, code, args.kind, known, pdata if args.kind == "P" else None)
+        old_key = old_route(grp, ends, parallel, names, code, args.kind, known,
+                            pdata if args.kind == "P" else None, line_ref)
         skip = ("旧道" if OLD_NAME.search(names) or old_key else
                 "通行できない区間" if CLOSED_NAME.search(names) else
                 "林道・私道など" if all(p["w"]["hw"] in NOT_COUNTED_HIGHWAYS for p in grp) else
