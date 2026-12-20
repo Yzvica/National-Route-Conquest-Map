@@ -165,6 +165,15 @@ describe("旅の記録の詳細(同乗)", () => {
     expect(html).toContain('data-log-id="trip:20261110-080000"');
   });
 
+  it("同乗の時間帯が入っている動画があれば、YouTube の URL を貼る欄・動画のリンクを出す", () => {
+    const clips = [{ start: 1_700_000_000, dur: 60, offset: 0 }];
+    const empty = tripDetailPanel(trip, false, { stats: tripStats(track), ev, videos: [{ video: { id: "2026-11-10_08-00-00", clips }, sec: 0 }] });
+    expect(empty).toContain('data-video-input="2026-11-10_08-00-00"');
+    const withUrl = tripDetailPanel(trip, false, { stats: tripStats(track), ev, videos: [{ video: { id: "2026-11-10_08-00-00", youtube: "abcdefghijk", clips }, sec: 12 }] });
+    expect(withUrl).toContain("動画で見る");
+    expect(tripDetailPanel(trip, false, { stats: tripStats(track), ev })).not.toContain("data-video-input");
+  });
+
   it("評価のない電車は評価・道路を出さない", () => {
     const html = tripDetailPanel({ ...trip, mode: "train", score: undefined }, false, { stats: tripStats(track), ev: null, weather: null });
     expect(html).not.toContain("運転評価");
