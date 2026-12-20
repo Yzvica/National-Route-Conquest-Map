@@ -601,6 +601,8 @@ export interface TripDetailData {
   weatherError?: string;
   /** 通った道路(同乗だけ調べる) */
   routes?: PassedRoute[] | null;
+  /** この記録の時間帯が入っている動画(DriveLog→AviUtl で作ったテレメトリ動画を YouTubeDesc.bat が送ったもの) */
+  videos?: VideoHit[];
 }
 
 /** 同乗の評価の端末の置き方の説明(アプリの表示と同じ) */
@@ -650,6 +652,7 @@ export function tripDetailPanel(t: TravelTrip, busy = false, d: TripDetailData =
     ${modePicker(t.id, t.mode, busy)}
     ${d.error ? `<p class="muted">詳しい記録を読み込めませんでした: ${esc(d.error)}</p>` : loading}
     ${replayButton(s)}
+    ${videoView(d.videos)}
     ${chart ? `<h3>速度 <span class="muted">(km/h${events.length ? "・縦線は出来事" : ""})</span></h3>${chart}` : ""}
     ${s?.alts ? `<h3>高度 <span class="muted">(m)</span></h3>${altChart(s.alts)}` : ""}
     ${s?.start !== undefined && t.mode !== "plane" ? `<h3>天気</h3>${weatherView(d.weather, d.weatherError)}` : ""}

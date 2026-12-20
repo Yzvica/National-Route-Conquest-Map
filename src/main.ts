@@ -1549,7 +1549,10 @@ function renderLogDetail() {
   box.classList.add("log-detail");
   const trip = tripDetail && periodTrips.find((t) => t.id === tripDetail!.id);
   if (!logDetail && trip) {
-    box.innerHTML = tripDetailPanel(trip, tripDetail!.busy, tripDetail!.data);
+    // 同乗・電車などの記録も、時間帯が入っている動画があれば YouTube の URL を貼れるようにする
+    const ts = tripDetail!.data?.stats;
+    const hits = ts?.start !== undefined && ts.end !== undefined ? videosInRange(videos, ts.start, ts.end) : [];
+    box.innerHTML = tripDetailPanel(trip, tripDetail!.busy, { ...tripDetail!.data, videos: hits });
     box.hidden = false;
     return;
   }
