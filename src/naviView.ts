@@ -12,6 +12,7 @@ import { cardFileName, composeCard, openCardModal, renderRouteMap, type CardInfo
 import { splitLoaderOf } from "./splitData";
 import { BAND_LABELS, clockText, durationText, planTimes, scaleTimes, timeBand, withBreaks, type PlanTimes, type SpeedProfile } from "./travelTime";
 import type { Coverage, LonLat, PrefRoadIndex, RouteData, Segment } from "./types";
+import { closedWeight, closuresOn, closuresOnPath, type WinterClosure } from "./winterClosures";
 
 export interface NaviContext {
   map: maplibregl.Map;
@@ -97,7 +98,7 @@ let busy = false;
 /** 開いたときに、道筋が見えるよう地図を動かす */
 let fitNext = false;
 let timer = 0;
-let graphCache: { data: RouteData; box: string; mode: NaviMode; fresh: FreshLevel; cov: Coverage | null; graph: RoadGraph } | null = null;
+let graphCache: { data: RouteData; box: string; mode: NaviMode; fresh: FreshLevel; cov: Coverage | null; closed: string; graph: RoadGraph } | null = null;
 /** Google が道筋から外れた所に足した経由地 */
 let extra: NaviPoint[] = [];
 /** Google で確かめた結果(リンクごと)。道筋が変わったら消す */
@@ -343,13 +344,19 @@ async function expresswayIn(box: [number, number, number, number]): Promise<{ se
   };
 }
 
-async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel): Promise<RoadGraph> {
-  const box = bboxOf(points);
+const closureKey = (list: WinterClosure[]) => list.map((c) => c.ref + c.from).join(",");
+
+/** 冬の通行止めを避けるときに読む範囲を広げる幅(度)。迂回路は選んだ点から離れた所を通る(ウトロ→羅臼は根北峠まわり) */
+const DETOUR_MARGIN = 0.5;
+
+async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel, closures: WinterClosure[], margin?: number): Promise<RoadGraph> {
+  const box = bboxOf(points, margin);
+  const closed = closureKey(closures);
   const key = box.map((v) => v.toFixed(2)).join(",");
   // 未走行を優先するときは、走行の記録が変わったら作り直す
   const cov = f === "off" || !ctx ? null : ctx.coverage();
   // 前に作った範囲に収まっていれば作り直さない
-  if (graphCache?.data === data && graphCache.mode === m && graphCache.fresh === f && graphCache.cov === cov) {
+  if (graphCache?.data === data && graphCache.mode === m && graphCache.fresh === f && graphCache.cov === cov && graphCache.closed === closed) {
     const [w, s, e, n] = graphCache.box.split(",").map(Number);
     if (box[0] >= w && box[1] >= s && box[2] <= e && box[3] <= n) return graphCache.graph;
   }
@@ -387,20 +394,24 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel): Promise<Ro
         }
     }
   }
-  const weight = cov ? freshWeight(roadWeight, freshOf(cov), FRESH_BONUS[f]) : roadWeight;
+  const weight = closedWeight(cov ? freshWeight(roadWeight, freshOf(cov), FRESH_BONUS[f]) : roadWeight, closures);
   const graph = new RoadGraph(segs, {
     free: m === "free" || m === "exp",
     expressway,
     weight,
-    baseWeight: roadWeight,
+    baseWeight: closedWeight(roadWeight, closures),
     topology: topo ? { links } : undefined,
   });
-  graphCache = { data, box: key, mode: m, fresh: f, cov, graph };
+  graphCache = { data, box: key, mode: m, fresh: f, cov, closed, graph };
   return graph;
 }
 
 /** 一般道の実際の道のり(roadKey → 道。null は道が見つからなかった)。増えるたびに作り直す(RoadGraph.useRoads が別物かで見分ける) */
 let roads = new Map<string, RoadInfo | null>();
+/** 今の道筋を作ったときの、出発日に冬の通行止めになる道(出発日が変わって中身が変わったら作り直す) */
+let closures: WinterClosure[] = [];
+/** そのうち、道筋がどうしても通る所 */
+let closedOnPlan: WinterClosure[] = [];
 /** 一般道の道のりを調べられなかったときの知らせ */
 let roadsNote = "";
 /** 経路サーバーにつながらない(この画面を開いている間は聞き直さない) */
@@ -475,13 +486,20 @@ async function compute() {
   try {
     const m = mode();
     const f = freshLevel();
-    const graph = await graphFor(data, m, f);
+    closures = closuresOn(departMs());
+    let graph = await graphFor(data, m, f, closures);
     const free = m === "free" || m === "exp";
     labels = points.map((p) => (free && graph.distanceTo(p) > 80 ? "一般道" : graph.routesNear(p).map(routeName).join(" / ")));
     // 未走行の道の長さは、優先しないときも数えて出す
     const seq = ++computeSeq;
     const opts = { perLink: perLink(), free, extra, fresh: freshOf(ctx.coverage()), avoidReuse: avoidReuse() };
     let r = planNavi(graph, points, { ...opts, roads });
+    // 通行止めの道を通るしかないときは、範囲を広げて迂回路を探す
+    if (closures.length && ("error" in r || closuresOnPath(r, closures).length)) {
+      graph = await graphFor(data, m, f, closures, DETOUR_MARGIN);
+      if (seq !== computeSeq) return;
+      r = planNavi(graph, points, { ...opts, roads });
+    }
     // 一般道(点線)の区間は、実際の道のりを調べて道筋を作り直す(道のりで遠回りとわかれば別の道になることがあるので、何回か)
     roadsNote = "";
     for (let round = 0; round < ROAD_ROUNDS && free && !("error" in r) && r.freeLegs.length; round++) {
@@ -490,6 +508,7 @@ async function compute() {
       r = planNavi(graph, points, { ...opts, roads });
     }
     if (seq !== computeSeq) return;
+    closedOnPlan = "error" in r ? [] : closuresOnPath(r, closures);
     if ("error" in r) {
       plan = null;
       message = r.error;
@@ -704,6 +723,17 @@ function timeSummary(): string {
   );
 }
 
+/** 冬の通行止めを通ってしまうときの知らせ(ほかに道がない・点が通行止めの中にある) */
+function closureNote(): string {
+  if (!closedOnPlan.length) return "";
+  const md = (v: string) => v.split("-").map(Number).join("/");
+  return (
+    `<p class="navi-error">冬の通行止めの道を通っています。点を動かしてください: ` +
+    closedOnPlan.map((c) => esc(`${c.name}(${c.section}、${md(c.from)}〜${md(c.to)}ごろ${c.approx ? "、位置は推定" : ""})`)).join("、") +
+    `</p>`
+  );
+}
+
 function render() {
   if (!panel || !ctx) return;
   const name = routeName;
@@ -739,6 +769,7 @@ function render() {
     const allChecked = checks.length === plan.links.length && checks.every((c) => c && "line" in c);
     const offCount = checks.reduce((s, c) => s + (c && "offs" in c ? c.offs.length : 0), 0);
     result =
+      closureNote() +
       `<p class="navi-summary">${plan.routes.map((r) => esc(name(r))).join(" → ")}<br>` +
       `約${kmText(plan.length)}km・経由地 ${plan.waypoints.length - 1} 個・リンク ${plan.links.length} 本` +
       timeSummary() +
@@ -1056,8 +1087,7 @@ function onPanelClick(e: MouseEvent) {
       break;
     case "depart-now":
       writeJson(DEPART_KEY, "");
-      updateTimes();
-      render();
+      departChanged();
       break;
     case "clear-extra":
       extra = [];
@@ -1073,6 +1103,16 @@ function onPanelClick(e: MouseEvent) {
       void removeCourse();
       break;
   }
+}
+
+/** 出発日時・休憩が変わった: 冬の通行止めが変わるなら道筋から、そうでなければ時刻だけ直す */
+function departChanged() {
+  if (plan && closureKey(closuresOn(departMs())) !== closureKey(closures)) {
+    schedule();
+    return;
+  }
+  updateTimes();
+  render();
 }
 
 function onPanelChange(e: Event) {
@@ -1095,8 +1135,7 @@ function onPanelChange(e: Event) {
   }
   if (el.dataset.act === "depart" || el.dataset.act === "breaks") {
     writeJson(el.dataset.act === "depart" ? DEPART_KEY : BREAKS_KEY, el.value);
-    updateTimes();
-    render();
+    departChanged();
   }
 }
 
