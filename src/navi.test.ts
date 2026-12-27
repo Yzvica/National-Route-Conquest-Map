@@ -162,6 +162,42 @@ describe("planNavi", () => {
   });
 });
 
+describe("反対車線がデータに無い一方通行", () => {
+  // 1号の途中 0.005 度(約 440m)が、西向きの一方通行だけ(反対車線はデータに無い)。2号は大回り
+  const segs = [
+    seg("a", ["1"], [[140, 38], [140.01, 38]]),
+    seg("b0", ["1"], [[140.015, 38], [140.0125, 38]], { oneway: true }),
+    seg("b1", ["1"], [[140.0125, 38], [140.01, 38]], { oneway: true }),
+    seg("c", ["1"], [[140.015, 38], [140.03, 38]]),
+    seg("d0", ["2"], [[140, 38], [140, 38.05]]),
+    seg("d1", ["2"], [[140, 38.05], [140.03, 38.05]]),
+    seg("d2", ["2"], [[140.03, 38.05], [140.03, 38]]),
+  ];
+  const west = { lon: 140.001, lat: 38 };
+  const east = { lon: 140.029, lat: 38 };
+
+  it("逆向きは一般道としてつなぎ、大回りしない", () => {
+    const p = planNavi(new RoadGraph(segs, { free: true }), [west, east], { free: true });
+    if ("error" in p) throw new Error(p.error);
+    expect(p.routes).not.toContain("2");
+    expect(p.freeSpans).toHaveLength(1);
+    expect(p.freeSpans[0].to - p.freeSpans[0].from).toBeGreaterThan(400);
+  });
+
+  it("一方通行の向きには、これまでどおりその道を通る", () => {
+    const p = planNavi(new RoadGraph(segs, { free: true }), [east, west], { free: true });
+    if ("error" in p) throw new Error(p.error);
+    expect(p.routes).toEqual(["1"]);
+    expect(p.freeSpans).toEqual([]);
+  });
+
+  it("「一般道も使う」でなければ逆走しない", () => {
+    const p = planNavi(new RoadGraph(segs), [west, east]);
+    if ("error" in p) throw new Error(p.error);
+    expect(p.routes).toContain("2");
+  });
+});
+
 describe("都道府県道と一般道", () => {
   // 国道1号: 東へ 10km。県道 4-22(主要地方道): 1号の途中から北東へ斜めに近道になる道
   const r1 = straight("a", ["1"], [140.0, 38.0], [140.114, 38.0]);

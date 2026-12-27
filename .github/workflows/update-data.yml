@@ -169,8 +169,16 @@ jobs:
             echo "地理院との突き合わせ(リリース gsi-roads)が無いので、補いません"
           fi
           # 道どうしが本当につながっている所(交差点の点・ランプ)をナビ用に書き込む。立体交差では曲がれないようにするため。
-          # 国道と都道府県道の両方を作り直したときだけ(片方だけだと、もう片方との交差点がそろわない)
-          if [ "$TARGET" = both ] && [ -f prefroad.osm.pbf ]; then
+          # 国道か都道府県道のどちらかを作り直したら、必ず両方に書き直す(作り直したほうからは印(topology)が消え、
+          # 片方でも印が無いとナビは立体交差でも曲がる古い方法に戻ってしまう。2026-12-15 に prefroad だけ作り直して起きた)
+          if [ "$TARGET" = both ] || [ "$TARGET" = kokudo ] || [ "$TARGET" = prefroad ]; then
+            # 作り直さなかった都道府県道は、今リリースにあるものを使う(国道は上で取ってある)
+            if [ ! -d prefroads ]; then
+              gh release download route-data -p prefroads.tar.gz -O prefroads-prev.tar.gz && tar -xzf prefroads-prev.tar.gz
+            fi
+            if [ ! -f prefroad.osm.pbf ]; then
+              osmium tags-filter japan.osm.pbf "r/network=JP:prefectural*" w/highway=primary,secondary,tertiary -o prefroad.osm.pbf
+            fi
             osmium tags-filter japan.osm.pbf w/highway=motorway_link,trunk_link,primary_link,secondary_link,tertiary_link -o links.osm.pbf
             python3 scripts/add_junctions.py --routes routes.json --prefroads prefroads \
               --ways kokudo.osm.pbf expressway.osm.pbf prefroad.osm.pbf --links links.osm.pbf
@@ -180,6 +188,18 @@ jobs:
             tar -czf prefroads.tar.gz prefroads
           fi
           python3 scripts/add_prefectures.py pref.osm.pbf "${files[@]}" --out prefectures.json --fallback prefectures-prev.json
+          # ナビ用の印が抜けたデータは置かない(抜けると、立体交差で曲がる誤った案内が出る)
+          if [ -d prefroads ]; then
+            python3 - <<'PY'
+          import json, sys
+          from pathlib import Path
+          files = [Path("routes.json"), *sorted(Path("prefroads").glob("[0-9][0-9].json"))]
+          bad = [str(f) for f in files if json.loads(f.read_text()).get("topology") != 1]
+          if bad:
+              sys.exit("ナビ用の交差点の情報(topology)がありません: " + " ".join(bad))
+          print(f"ナビ用の交差点の情報: {len(files)} ファイルとも有り")
+          PY
+          fi
 
       - name: 線路のデータを確認用に置く
         if: inputs.source != 'overpass' && (inputs.target == 'both' || inputs.target == 'railway')

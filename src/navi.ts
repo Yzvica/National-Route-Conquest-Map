@@ -695,12 +695,40 @@ export class RoadGraph {
       const near = this.nearbyGroups(p, FREE_RADIUS, 6, (j) => j === i || this.expNode[j] || (comp[j] === comp[i] && shares(this.nodeRoutes[i], this.nodeRoutes[j])), comp);
       for (const j of near) this.addFree(i, j, false);
     }
+    this.linkLoneOneways();
     // 下の道のデータにない道へ出入りする IC は、一方通行の一般道で近くの道につなぐ
     for (const [i, dir] of this.pendingFree) {
       for (const j of this.nearbyGroups(this.pos(i), FREE_RADIUS, 3, (j) => this.expNode[j] || !this.segNode[j])) {
         if (dir) this.pushFree(j, i, EXP_ENTER_COST, false);
         else this.pushFree(i, j, 0, false);
       }
+    }
+  }
+
+  /**
+   * 反対車線がデータに無い一方通行(組 pair の無い oneway)は、逆向きに通れる道が近くにあるはずなので、
+   * ひと続きの一方通行の終わりから始まりへ一般道でつなぐ。どの道を通るかは一般道の道のり(roads)に任せる。
+   * つながないと、国道でもそこだけ片方の向きに通れず、大回りになる(2026-12-28 国道335号の標津町で、羅臼へ向かうときだけ 20km 遠回り)
+   */
+  private linkLoneOneways() {
+    const next = new Map<number, number>();
+    const into = new Set<number>();
+    this.segments.forEach((s) => {
+      if (s.pair || !s.oneway || isExpSegment(s)) return;
+      const c = s.coords;
+      const id = (p: LonLat) => this.ids.get(`${Math.round(p[0] * 1e5)},${Math.round(p[1] * 1e5)}`);
+      const a = id(c[0]);
+      const b = id(c[c.length - 1]);
+      if (a === undefined || b === undefined || a === b) return;
+      next.set(a, b);
+      into.add(b);
+    });
+    for (const a of next.keys()) {
+      if (into.has(a)) continue; // 途中(ひと続きの始まりではない)。環状交差点のような輪も除かれる
+      let b = a;
+      for (let k = 0; k < next.size && next.has(b); k++) b = next.get(b)!;
+      const d = dist(this.pos(a), this.pos(b));
+      if (b !== a && d >= 20 && d <= FREE_RADIUS) this.pushFree(b, a, 0, false);
     }
   }
 

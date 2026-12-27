@@ -90,6 +90,9 @@ const FORK_APART = 15;
 const ARM = 40;
 /** これより近い案内はまとめる(m) */
 const MERGE = 50;
+/** 同じ道の途中の一般道を「道なり」とみなす長さの上限(m)と、出入りで曲がる角度の上限(度) */
+const THROUGH_FREE = 600;
+const THROUGH_ANGLE = 25;
 /** 線を間引くときに許すずれ(m) */
 const SIMPLIFY = 3;
 
@@ -292,9 +295,15 @@ export function buildGuide(plan: NaviPlan, name: string, routeName: (ref: string
   }
 
   // 2. 道が変わる所(下の道どうし・一般道の出入り。高速道路の中は 1 で案内する)
+  // 同じ道の途中の短い一般道(片側の車線がデータに無い所など)をまっすぐ通り抜けるときは、案内しない
+  const through = (k: number) => {
+    const s = spans[k];
+    if (s?.ref !== FREE_REF || !spans[k - 1] || spans[k - 1].ref !== spans[k + 1]?.ref || s.to - s.from > THROUGH_FREE) return false;
+    return Math.abs(turnAngle(path, acc, s.from)) < THROUGH_ANGLE && Math.abs(turnAngle(path, acc, s.to)) < THROUGH_ANGLE;
+  };
   for (let k = 1; k < spans.length; k++) {
     const s = spans[k];
-    if (isExpRef(s.ref) || inSpan(plan.expSpans, s.from)) continue;
+    if (isExpRef(s.ref) || inSpan(plan.expSpans, s.from) || through(k) || through(k - 1)) continue;
     if (s.ref === FREE_REF) {
       cands.push({ m: s.from, kind: "free", angle: 0, text: "ここから一般道の区間", road: "", rank: 2 });
       continue;
