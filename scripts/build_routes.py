@@ -232,6 +232,12 @@ def nickname(tags: dict) -> str:
     return ""
 
 
+def is_bypass_name(tags: dict) -> bool:
+    """「○○バイパス」という名前の道か。OSM では name に「国道1号」、loc_name・alt_name に「浜松バイパス」と
+    書かれていることも多いので、通称の欄も見る"""
+    return any("バイパス" in tags.get(k, "") for k in ("name", "official_name", "loc_name", "alt_name"))
+
+
 def parse_refs(ref: str) -> list[str]:
     """"1;8" のような併記は分け、"E9" のような高速道路の路線記号は除く"""
     parts = (p.strip().replace("号", "") for p in ref.split(";"))
@@ -289,7 +295,7 @@ def build(osm: dict) -> dict:
             continue
         elif tags.get("highway") in DOTTED_HIGHWAYS:
             cats.append("dotted")
-        elif tags.get("_kokudo_motorway") or "バイパス" in tags.get("name", "") or "バイパス" in tags.get("official_name", ""):
+        elif tags.get("_kokudo_motorway") or is_bypass_name(tags):
             # 一般国道の自動車専用道路(extract_pbf.py が加えたもの)もバイパスとして数える
             cats.append("bypass")
             if tags.get("_kokudo_motorway") in ("plain", "coded"):
