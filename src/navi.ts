@@ -147,6 +147,24 @@ export function roadWeight(s: Segment): number {
   return 1;
 }
 
+/** 有料の道の重みの倍率。ほかに道があればまず通らないが、有料の橋しかない島などへは行ける */
+const TOLL_FACTOR = 100;
+/** 有料の道(横浜横須賀道路など、国道の番号が付いた自動車専用道路も含む)を避ける重み */
+export function avoidTollWeight(base: (s: Segment) => number): (s: Segment) => number {
+  return (s) => base(s) * (s.toll ? TOLL_FACTOR : 1);
+}
+
+/** 道筋が通る有料の道の名前と長さ(m)。通る順 */
+export function tollsOnPath(plan: Pick<NaviPlan, "edgeKinds" | "acc">): { name: string; len: number }[] {
+  const sum = new Map<string, number>();
+  plan.edgeKinds.forEach((e, k) => {
+    if (typeof e === "string" || !e.toll) return;
+    const name = e.name ?? "";
+    sum.set(name, (sum.get(name) ?? 0) + plan.acc[k + 1] - plan.acc[k]);
+  });
+  return [...sum].map(([name, len]) => ({ name, len }));
+}
+
 /** 「未走行を優先」の強さ: まだ通っていない区間の重みを、この割合だけ軽くする(0 = 優先しない) */
 export const FRESH_BONUS = { off: 0, some: 0.3, strong: 0.55 } as const;
 export type FreshLevel = keyof typeof FRESH_BONUS;

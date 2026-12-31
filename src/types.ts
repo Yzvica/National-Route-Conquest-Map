@@ -60,6 +60,8 @@ export interface Segment {
    * 上下線の組(pair)の区間には付けない。古いデータにはない
    */
   oneway?: boolean;
+  /** 普通車が有料の道(OSM の toll=yes)。ナビは「高速も使う」以外で避ける。国道・都道府県道のデータにだけあり、古いデータにはない */
+  toll?: boolean;
   /** 点線国道の区間の OSM の highway の値(path, track など。ないときは "none")。古いデータにはない */
   hw?: string;
   /**

@@ -4,7 +4,7 @@
 import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource } from "maplibre-gl";
 import { muteRoadClicks } from "./map";
-import { EXP_PREFIX, FREE_REF, FRESH_BONUS, RoadGraph, bboxOf, roadKey, type RoadInfo, freshWeight, roadWeight, type FreshLevel, expBboxOf, isExpRef, linksText, planNavi, segmentsIn, type ExpresswayExtras, type NaviPlan, type NaviPoint } from "./navi";
+import { EXP_PREFIX, FREE_REF, FRESH_BONUS, RoadGraph, avoidTollWeight, bboxOf, tollsOnPath, roadKey, type RoadInfo, freshWeight, roadWeight, type FreshLevel, expBboxOf, isExpRef, linksText, planNavi, segmentsIn, type ExpresswayExtras, type NaviPlan, type NaviPoint } from "./navi";
 import { buildGuide } from "./naviGuide";
 import { compareRoute, decodePolyline, fixPoint, originOf, type RouteCheck } from "./naviCheck";
 import { prefRouteLabel } from "./prefroads";
@@ -394,12 +394,14 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel, closures: W
         }
     }
   }
-  const weight = closedWeight(cov ? freshWeight(roadWeight, freshOf(cov), FRESH_BONUS[f]) : roadWeight, closures);
+  // 「高速も使う」以外では、国道の番号が付いた有料道路(横浜横須賀道路など)も避ける
+  const avoid = (w: typeof roadWeight) => closedWeight(m === "exp" ? w : avoidTollWeight(w), closures);
+  const weight = avoid(cov ? freshWeight(roadWeight, freshOf(cov), FRESH_BONUS[f]) : roadWeight);
   const graph = new RoadGraph(segs, {
     free: m === "free" || m === "exp",
     expressway,
     weight,
-    baseWeight: closedWeight(roadWeight, closures),
+    baseWeight: avoid(roadWeight),
     topology: topo ? { links } : undefined,
   });
   graphCache = { data, box: key, mode: m, fresh: f, cov, closed, graph };
@@ -494,8 +496,9 @@ async function compute() {
     const seq = ++computeSeq;
     const opts = { perLink: perLink(), free, extra, fresh: freshOf(ctx.coverage()), avoidReuse: avoidReuse() };
     let r = planNavi(graph, points, { ...opts, roads });
-    // 通行止めの道を通るしかないときは、範囲を広げて迂回路を探す
-    if (closures.length && ("error" in r || closuresOnPath(r, closures).length)) {
+    // 通行止めの道や有料の道を通るしかないときは、範囲を広げてほかの道を探す
+    const blocked = "error" in r ? closures.length > 0 : closuresOnPath(r, closures).length > 0 || (m !== "exp" && tollsOnPath(r).length > 0);
+    if (blocked) {
       graph = await graphFor(data, m, f, closures, DETOUR_MARGIN);
       if (seq !== computeSeq) return;
       r = planNavi(graph, points, { ...opts, roads });
@@ -734,6 +737,18 @@ function closureNote(): string {
   );
 }
 
+/** 「高速も使う」でないのに有料の道を通るときの知らせ(ほかに道がない・点が有料の道の上にある) */
+function tollNote(): string {
+  if (!plan || mode() === "exp") return "";
+  const tolls = tollsOnPath(plan);
+  if (!tolls.length) return "";
+  return (
+    `<p class="navi-error">有料の道を通っています。避けるには、近くの点を下道に動かしてください: ` +
+    tolls.map((t) => esc(`${t.name || "名前のない有料の道"}(約${kmText(t.len)}km)`)).join("、") +
+    `</p>`
+  );
+}
+
 function render() {
   if (!panel || !ctx) return;
   const name = routeName;
@@ -770,6 +785,7 @@ function render() {
     const offCount = checks.reduce((s, c) => s + (c && "offs" in c ? c.offs.length : 0), 0);
     result =
       closureNote() +
+      tollNote() +
       `<p class="navi-summary">${plan.routes.map((r) => esc(name(r))).join(" → ")}<br>` +
       `約${kmText(plan.length)}km・経由地 ${plan.waypoints.length - 1} 個・リンク ${plan.links.length} 本` +
       timeSummary() +
