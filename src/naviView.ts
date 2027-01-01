@@ -116,6 +116,13 @@ let ownLength = 0;
 let checkedDepart: number | null = null;
 /** 所要時間を Google の渋滞予測に合わせたか */
 let timesFromGoogle = false;
+/** 「コース」「使い方」の欄を開くか(描き直しても保つ。まだ操作していなければ null で、点の数などで決める) */
+let coursesOpen: boolean | null = null;
+let helpOpen: boolean | null = null;
+/** コースの選択欄で選んでいるコースの名前 */
+let pickedCourse = "";
+/** コースを開く・保存・消すの操作をしたときの「コース」欄の位置。描き直しで動かさない(ほかの所を操作するまで) */
+let coursesTop: number | null = null;
 /** 道筋に出てくる都道府県道の名前 */
 const prefNames = new Map<string, string>();
 
@@ -226,6 +233,7 @@ export function openNavi(c: NaviContext) {
     panel.addEventListener("click", onPanelClick);
     // 地図の操作(押す・ドラッグ・ズーム)として扱わない
     for (const t of ["mousedown", "touchstart", "dblclick", "wheel", "pointerdown"]) panel.addEventListener(t, (e) => e.stopPropagation());
+    for (const t of ["pointerdown", "wheel", "keydown"]) panel.addEventListener(t, () => (coursesTop = null), { passive: true });
     panel.addEventListener("change", onPanelChange);
     c.map.on("click", onMapClick);
     c.map.on("styledata", keepOnTop);
@@ -260,6 +268,7 @@ function onMapClick(e: maplibregl.MapMouseEvent) {
   if (!naviOpen() || !ctx) return;
   // 経由地の丸を押したときは、その説明を出すだけ
   if (ctx.map.getLayer("navi-wp") && ctx.map.queryRenderedFeatures(e.point, { layers: ["navi-wp"] }).length) return;
+  coursesTop = null;
   const p = { lon: round5(e.lngLat.lng), lat: round5(e.lngLat.lat) };
   if (insertAt !== null && insertAt <= points.length) {
     points.splice(insertAt, 0, p);
@@ -301,6 +310,7 @@ function drawMarkers() {
     const m = new maplibregl.Marker({ element: el, draggable: true }).setLngLat([p.lon, p.lat]).addTo(ctx!.map);
     m.on("dragend", () => {
       const ll = m.getLngLat();
+      coursesTop = null;
       points[i] = { lon: round5(ll.lng), lat: round5(ll.lat) };
       changed();
     });
@@ -751,6 +761,18 @@ function tollNote(): string {
   );
 }
 
+/** 「コース」欄の、ナビの枠の上端からの位置 */
+function coursesOffset(): number | null {
+  const d = panel?.querySelector(".navi-courses");
+  return panel && d ? d.getBoundingClientRect().top - panel.getBoundingClientRect().top : null;
+}
+
+/** コースを操作したあとも「コース」欄を開いたまま、同じ位置に見せる */
+function keepCourses() {
+  coursesOpen = true;
+  coursesTop = coursesOffset();
+}
+
 function render() {
   if (!panel || !ctx) return;
   const name = routeName;
@@ -837,11 +859,11 @@ function render() {
       `有料道路を避けたいときは、Google マップの経路オプションで「有料道路を使用しない」にしてください。</p>`;
   }
   const courseList = courses
-    .map((c, i) => `<option value="${i}">${c.guide ? "📱 " : ""}${esc(c.name)}(${esc(MODE_LABELS[c.mode] ?? "")}${c.fresh && c.fresh !== "off" ? "・未走行優先" : ""})</option>`)
+    .map((c, i) => `<option value="${i}"${c.name === pickedCourse ? " selected" : ""}>${c.guide ? "📱 " : ""}${esc(c.name)}(${esc(MODE_LABELS[c.mode] ?? "")}${c.fresh && c.fresh !== "off" ? "・未走行優先" : ""})</option>`)
     .join("");
   panel.innerHTML =
     `<div class="navi-head"><h2>🧭 ナビ・コース</h2><button type="button" data-act="close" aria-label="閉じる">×</button></div>` +
-    `<details class="navi-help"${points.length >= 2 || window.matchMedia("(max-width: 720px)").matches ? "" : " open"}><summary>使い方</summary><p class="muted">地図を押して、出発 → 通りたい道の上 → … → 到着 の順に点を置きます(点はドラッグで動かせます)。` +
+    `<details class="navi-help"${(helpOpen ?? (points.length < 2 && !window.matchMedia("(max-width: 720px)").matches)) ? " open" : ""}><summary>使い方</summary><p class="muted">地図を押して、出発 → 通りたい道の上 → … → 到着 の順に点を置きます(点はドラッグで動かせます)。` +
     `点の ↑↓ で順番を入れ替え、＋ を押してから地図を押すとその後ろに点を入れられます。` +
     `道を乗り換えるところでは、乗り換えた先の道の上に点を置くと確実です。選んだ道の選び方で道筋を作り、Google マップのナビ用リンクにします。` +
     `都道府県道は国道より少し遠回りとみなして国道を優先します。「一般道」まで使うと、データの道の切れ目や道から離れた点を、Google マップに任せる区間(点線)でつなぎます。` +
@@ -869,7 +891,7 @@ function render() {
     `<option value="3"${per === 3 ? " selected" : ""}>3 個(スマホのブラウザ)</option>` +
     `</select></label>` +
     result +
-    `<details class="navi-courses"${courses.length && points.length < 2 ? " open" : ""}><summary>コース(${courses.length})</summary>` +
+    `<details class="navi-courses"${(coursesOpen ?? (courses.length > 0 && points.length < 2)) ? " open" : ""}><summary>コース(${courses.length})</summary>` +
     (courseList
       ? `<div class="navi-row"><select data-act="course">${courseList}</select>` +
         `<button type="button" data-act="load-course">開く</button><button type="button" data-act="delete-course" class="danger">消す</button></div>`
@@ -878,6 +900,9 @@ function render() {
     `<button type="button" data-act="save-course"${points.length >= 2 ? "" : " disabled"}>保存</button></div>` +
     `<p class="muted">${coursesOnServer ? "コースは MiniPC に保存するので、ほかの端末からも開けます。道筋ができてから保存すると、iPhone の走行ロガーの「ナビ」で音声案内できます(📱 の付いたコース)。" : "MiniPC に保存できないので、この端末のブラウザに保存します。"}</p>` +
     `</details>`;
+  // 道筋の計算で上の中身の高さが変わっても、「コース」欄を操作したときの位置に保つ
+  const top = coursesTop === null ? null : coursesOffset();
+  if (top !== null) panel.scrollTop += top - coursesTop!;
 }
 
 /** 今のコースの名前(保存欄に入れたもの・開いたもの) */
@@ -906,6 +931,7 @@ async function saveCourse() {
     return;
   }
   courseName = nm;
+  pickedCourse = nm;
   const course: Course = { name: nm, points: points.map(nf), mode: mode(), fresh: freshLevel(), avoidReuse: avoidReuse(), extra: extra.map(nf), depart: departValue() || undefined, breaks: breakKey() };
   if (coursesOnServer) {
     try {
@@ -940,6 +966,7 @@ function openCourse() {
   insertAt = null;
   extra = (c.extra ?? []).map(nf);
   courseName = c.name;
+  pickedCourse = c.name;
   writeJson(MODE_KEY, c.mode);
   writeJson(FRESH_KEY, c.fresh ?? "off");
   writeJson(REUSE_KEY, c.avoidReuse !== false);
@@ -952,6 +979,9 @@ function openCourse() {
 async function removeCourse() {
   const c = selectedCourse();
   if (!c) return;
+  // 消したあとは、一覧で次のコース(最後なら前のコース)を選んでおく
+  const i = courses.indexOf(c);
+  pickedCourse = (courses[i + 1] ?? courses[i - 1])?.name ?? "";
   if (coursesOnServer) {
     try {
       const r = await fetch(`${API}/navi/courses?name=${encodeURIComponent(c.name)}`, { method: "DELETE" });
@@ -1037,6 +1067,13 @@ async function copy(text: string) {
 
 function onPanelClick(e: MouseEvent) {
   e.stopPropagation();
+  const fold = (e.target as HTMLElement).closest("summary")?.parentElement as HTMLDetailsElement | null | undefined;
+  if (fold) {
+    // 押したときはまだ開閉の前
+    if (fold.classList.contains("navi-courses")) coursesOpen = !fold.open;
+    if (fold.classList.contains("navi-help")) helpOpen = !fold.open;
+    return;
+  }
   const el = (e.target as HTMLElement).closest<HTMLElement>("button, a");
   if (!el || !ctx) return;
   if (el.dataset.remove) {
@@ -1112,12 +1149,15 @@ function onPanelClick(e: MouseEvent) {
       changed();
       break;
     case "save-course":
+      keepCourses();
       void saveCourse();
       break;
     case "load-course":
+      keepCourses();
       openCourse();
       break;
     case "delete-course":
+      keepCourses();
       void removeCourse();
       break;
   }
@@ -1135,6 +1175,7 @@ function departChanged() {
 
 function onPanelChange(e: Event) {
   const el = e.target as HTMLSelectElement;
+  if (el.dataset.act === "course") pickedCourse = courses[Number(el.value)]?.name ?? "";
   if (el.dataset.act === "per") {
     writeJson(PER_LINK_KEY, Number(el.value));
     schedule();
