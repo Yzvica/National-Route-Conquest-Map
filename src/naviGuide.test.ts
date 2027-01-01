@@ -173,6 +173,34 @@ describe("小さな角度の分かれ道", () => {
   });
 });
 
+describe("ほぼまっすぐの分かれ道・データに無い道との交差点", () => {
+  const J: LonLat = [140.0, 38.0];
+  const at = (deg: number, m: number): LonLat => [
+    J[0] + (m * Math.sin((deg * Math.PI) / 180)) / (111320 * Math.cos((38 * Math.PI) / 180)),
+    J[1] + (m * Math.cos((deg * Math.PI) / 180)) / 110950,
+  ];
+  const inSeg = seg("in", ["1"], [[140.01, 38.0], J]);
+  const run = (own: number, others: number[], topology?: { links: number[][]; bends?: number[][] }) => {
+    const segs = [inSeg, seg("a", ["1"], [J, at(own, 800)]), ...others.map((d, k) => seg(`b${k}`, ["1"], [J, at(d, 800)]))];
+    const goal = at(own, 800);
+    const plan = ok(planNavi(new RoadGraph(segs, { topology }), [{ lon: 140.01, lat: 38.0 }, { lon: goal[0], lat: goal[1] }]));
+    return buildGuide(plan, "t", name).man.filter((x) => x.kind === "turn").map((x) => x.text);
+  };
+  it("本線がまっすぐで、コースが左へ6度だけ分かれる(バイパスの出口)", () => {
+    expect(run(264, [270])).toEqual(["左方向、国道1号"]);
+  });
+  it("コースがまっすぐで、側道が左へ5度で分かれるなら、本線側(右)を言う", () => {
+    expect(run(270, [265])).toEqual(["右方向、国道1号"]);
+  });
+  it("両側に分かれる所は、左右を言わない", () => {
+    expect(run(270, [264, 276])).toEqual([]);
+  });
+  it("データに無い道がまっすぐ続く交差点(bends)で曲がるとき、左折と言う。印が無ければ言えない", () => {
+    expect(run(180, [], { links: [], bends: [J] })).toEqual(["左折、国道1号"]);
+    expect(run(180, [], { links: [] })).toEqual([]);
+  });
+});
+
 describe("laneUse", () => {
   it("曲がる向きに合う車線。無ければ近い向き", () => {
     expect(laneUse("left|through|through;right", "turn", -90)).toEqual([0]);

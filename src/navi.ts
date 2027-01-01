@@ -316,10 +316,13 @@ export interface RoadGraphOptions {
   /**
    * 交わる所が点を共有しているデータ(scripts/add_junctions.py で作ったもの。データの topology が 1)。
    * links はランプでつながる所 [出る点の経度, 緯度, 入る点の経度, 緯度, 長さ m]。
+   * bends は、道が折れていてデータに無い道(市道など)と交わる交差点 [経度, 緯度]。曲がる案内を出す所として交差点に数える。
    * 指定すると、近くの別の道を「つなぎ」でつなぐのは行き止まりの点だけにする
    */
-  topology?: { links: number[][] };
+  topology?: { links: number[][]; bends?: number[][] };
 }
+
+const nodeKey = (lon: number, lat: number) => `${Math.round(lon * 1e5)},${Math.round(lat * 1e5)}`;
 
 /** 国道のデータから作った道のつながり */
 export class RoadGraph {
@@ -332,6 +335,8 @@ export class RoadGraph {
   private readonly expNode: boolean[] = [];
   /** 区間(データの道)の上の点 */
   private readonly segNode: boolean[] = [];
+  /** 道が折れていて、データに無い道と交わる交差点 */
+  private readonly bendNode = new Set<number>();
   /** 点の道の向き(0〜180 度。南北が 0)と、つながるデータの道の辺の数(近くの道とのつなぎを決めるのに使う) */
   private readonly nodeDir: number[] = [];
   private readonly nodeDeg: number[] = [];
@@ -372,6 +377,10 @@ export class RoadGraph {
     if (opts.topology) {
       this.linkNearby(END_LINK_DIST, true);
       this.addLinks(opts.topology.links);
+      for (const [lon, lat] of opts.topology.bends ?? []) {
+        const i = this.ids.get(nodeKey(lon, lat));
+        if (i !== undefined) this.bendNode.add(i);
+      }
     } else this.linkNearby(LINK_DIST, false);
     if (opts.expressway) this.chargeSharedEntries();
     if (opts.free) this.linkEnds();
@@ -785,7 +794,7 @@ export class RoadGraph {
   }
 
   private node(p: LonLat, routes: string[], exp = false, seg = true): number {
-    const key = `${Math.round(p[0] * 1e5)},${Math.round(p[1] * 1e5)}`;
+    const key = nodeKey(p[0], p[1]);
     let i = this.ids.get(key);
     if (i === undefined) {
       i = this.lon.length;
@@ -908,7 +917,7 @@ export class RoadGraph {
 
   /**
    * 道筋の点のうち交差点(つながる点が3つ以上)の添字。辺は向き付きなので、入ってくる辺も数える。
-   * 一般道の仮の辺(データにない道)は数えない
+   * 一般道の仮の辺(データにない道)は数えない。データに無い道と交わる所で道が折れている交差点(bends)も入れる
    */
   junctionsOf(nodes: number[]): number[] {
     const want = new Map<number, Set<number>>();
@@ -921,7 +930,7 @@ export class RoadGraph {
       }
     const out: number[] = [];
     nodes.forEach((n, i) => {
-      if (i > 0 && i < nodes.length - 1 && want.get(n)!.size >= 3) out.push(i);
+      if (i > 0 && i < nodes.length - 1 && (want.get(n)!.size >= 3 || this.bendNode.has(n))) out.push(i);
     });
     return out;
   }

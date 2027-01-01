@@ -126,6 +126,8 @@ export interface RouteData {
   topology?: number;
   /** ランプでつながる所 [出る点の経度, 緯度, 入る点の経度, 緯度, 長さ m](topology のデータだけ) */
   links?: number[][];
+  /** 道が折れていて、データに無い道(市道など)と交わる交差点 [経度, 緯度](topology のデータだけ。古いデータには無い) */
+  bends?: number[][];
 }
 
 export interface Ramp {
