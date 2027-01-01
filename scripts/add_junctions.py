@@ -10,7 +10,7 @@ build_routes.py / build_pref_roads.py は道を 200m ほどに切って点を間
   1. 別の道と共有している点(交差点)が区間の途中で間引かれていたら、区間の点に戻す。
      → 交わる道どうしは同じ座標の点を持つので、ナビはその点でだけ曲がれる。
   2. ランプ(highway=*_link)だけを通って別の道に行ける所を links に書く(立体交差の IC など)。
-     要素は [出る点の経度, 緯度, 入る点の経度, 緯度, ランプの長さ m]。ランプの向き(oneway)に従う。
+     要素は [出る点の経度, 緯度, 入る点の経度, 緯度, ランプの長さ m, (途中の点の経度, 緯度)…]。ランプの向き(oneway)に従う。
   3. 交差点の手前の車線(OSM の turn:lanes)を、道の終わりの区間に書く(tl: 点の並びの向きに進むとき、
      tlb: 逆向きに進むとき)。turn:lanes は道(way)の終わりの交差点での車線なので、道の最後の区間にだけ付ける。
      値は左の車線から「|」で区切り、1つの車線の向きは「;」で区切る(例 "left|through|through;right")。
@@ -49,6 +49,8 @@ SKIP_CATS = {"dotted", "ferry", "old"}
 INSERT_DIST = 5.0
 # ランプとしてたどる長さの上限(m)
 LINK_MAX = 2500.0
+# ランプの線の形を残す細かさ(m)。まっすぐな線だけにすると、長いランプで走っている所が道筋から 50m 離れて「外れました」になる
+LINK_SIMPLIFY = 3
 LINK_HIGHWAYS = {"motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"}
 # 同じ2つの道が、ランプの端からこの距離(m)以内の交差点でつながっていれば、そのランプは書かない(交差点の右左折レーンなど)
 REDUNDANT = 300.0
@@ -237,6 +239,16 @@ def point_edge(p: tuple[float, float], a: list[float], b: list[float]) -> tuple[
     return math.hypot(ax + t * dx, ay + t * dy), t
 
 
+def simplify(pts: list[tuple[float, float]], tol: float) -> list[tuple[float, float]]:
+    """線の形を tol m 以内のずれで間引く(両端は残す)"""
+    if len(pts) <= 2:
+        return pts
+    far, at = max((point_edge(pts[i], pts[0], pts[-1])[0], i) for i in range(1, len(pts) - 1))
+    if far <= tol:
+        return [pts[0], pts[-1]]
+    return simplify(pts[:at + 1], tol)[:-1] + simplify(pts[at:], tol)
+
+
 def insert_point(segs: list[dict], p: tuple[float, float]) -> int:
     """道の区間(同じ道を切ったもの)のうち、点 p のすぐそばを通るものに p を点として入れる。入れた区間の数を返す"""
     q = rnd(p)
@@ -339,6 +351,7 @@ def main() -> None:
 
     # ランプでつながる所
     links: list[tuple[int, int, float]] = []
+    link_via: dict[tuple[int, int], list[tuple[float, float]]] = {}
     if args.links:
         lw = LinkWays()
         lw.apply_file(args.links, locations=True, idx="flex_mem")
@@ -371,6 +384,7 @@ def main() -> None:
         for r in starts:
             kr = keys_at(r)
             best = {r: 0.0}
+            prev: dict[int, int] = {}
             heap = [(0.0, r)]
             while heap:
                 d, u = heapq.heappop(heap)
@@ -383,11 +397,16 @@ def main() -> None:
                         found += 1
                         if not redundant(r, u, kr, ku):
                             links.append((r, u, d))
+                            path = [u]
+                            while path[-1] != r:
+                                path.append(prev[path[-1]])
+                            link_via[(r, u)] = simplify([pos[n] for n in reversed(path)], LINK_SIMPLIFY)[1:-1]
                     continue
                 for v, length in adj.get(u, ()):
                     nd = d + length
                     if nd <= LINK_MAX and nd < best.get(v, math.inf):
                         best[v] = nd
+                        prev[v] = u
                         heapq.heappush(heap, (nd, v))
         print(f"ランプ {len(lw.ways)} 本 / ランプで別の路線に行ける所 {found} か所(交差点のそばを除いて {len(links)} か所)",
               file=sys.stderr)
@@ -427,7 +446,8 @@ def main() -> None:
         else:
             mine = [x for x in links if any(w in ws for w in node_ways[x[0]] + node_ways[x[1]])]
         d["topology"] = 1
-        d["links"] = [[*rnd(pos[r]), *rnd(pos[u]), round(length)] for r, u, length in mine]
+        d["links"] = [[*rnd(pos[r]), *rnd(pos[u]), round(length), *(x for q in link_via[(r, u)] for x in rnd(q))]
+                      for r, u, length in mine]
         if args.cross:
             d["bends"] = [[*rnd(pos[n])] for n in sorted(bends) if any(w in ws for w in node_ways[n])]
         p.write_text(json.dumps(d, ensure_ascii=False, separators=(",", ":")))

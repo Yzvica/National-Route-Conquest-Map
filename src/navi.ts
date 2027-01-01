@@ -315,7 +315,7 @@ export interface RoadGraphOptions {
   expressway?: ExpresswayExtras;
   /**
    * 交わる所が点を共有しているデータ(scripts/add_junctions.py で作ったもの。データの topology が 1)。
-   * links はランプでつながる所 [出る点の経度, 緯度, 入る点の経度, 緯度, 長さ m]。
+   * links はランプでつながる所 [出る点の経度, 緯度, 入る点の経度, 緯度, 長さ m, (途中の点の経度, 緯度)…]。
    * bends は、道が折れていてデータに無い道(市道など)と交わる交差点 [経度, 緯度]。曲がる案内を出す所として交差点に数える。
    * 指定すると、近くの別の道を「つなぎ」でつなぐのは行き止まりの点だけにする
    */
@@ -833,11 +833,25 @@ export class RoadGraph {
 
   /** ランプでつながる所。両端がデータの道の点にあるものだけ(点は add_junctions.py が区間に入れてある) */
   private addLinks(links: number[][]) {
-    for (const [x1, y1, x2, y2, len] of links) {
+    for (const [x1, y1, x2, y2, len, ...via] of links) {
       const a = this.ids.get(`${Math.round(x1 * 1e5)},${Math.round(y1 * 1e5)}`);
       const b = this.ids.get(`${Math.round(x2 * 1e5)},${Math.round(y2 * 1e5)}`);
       if (a === undefined || b === undefined || a === b || this.expNode[a] || this.expNode[b]) continue;
-      this.adj[a].push({ to: b, w: len + RAMP_COST, seg: SEG_LINK });
+      // ランプの形の点。ほかの道や一般道とつながらないよう、共有しない「ランプだけの点」にする
+      const mid: number[] = [];
+      for (let k = 0; k + 1 < via.length; k += 2) {
+        mid.push(this.lon.length);
+        this.lon.push(via[k]);
+        this.lat.push(via[k + 1]);
+        this.adj.push([]);
+        this.nodeRoutes.push(new Set());
+        this.expNode.push(true);
+        this.segNode.push(false);
+      }
+      const ns = [a, ...mid, b];
+      const ds = ns.slice(1).map((n, k) => dist(this.pos(ns[k]), this.pos(n)));
+      const sum = ds.reduce((x, d) => x + d, 0) || 1;
+      ds.forEach((d, k) => this.adj[ns[k]].push({ to: ns[k + 1], w: (len * d) / sum + (k ? 0 : RAMP_COST), seg: SEG_LINK }));
     }
   }
 

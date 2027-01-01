@@ -90,6 +90,14 @@ describe("planNavi", () => {
       expect(plan.length).toBeLessThan(7000);
     });
 
+    it("ランプの途中の点があれば、その形のとおりに通る(途中の点では、ほかの道とつながない)", () => {
+      const segs = [...kokAt(140.045), ...under.map((s) => (s.coords[0][1] < 38.003 && s.coords[1][1] > 38.003 ? { ...s, coords: [s.coords[0], [140.0523, 38.003] as LonLat, s.coords[1]] } : s))];
+      const plan = ok(planNavi(new RoadGraph(segs, { topology: { links: [[140.045, 38.0, 140.0523, 38.003, 760, 140.048, 38.0024]] }, free: true }), [from, to]));
+      expect(plan.routes).toEqual(["1", "22-142"]);
+      expect(plan.path).toContainEqual([140.048, 38.0024]);
+      expect(plan.freeSpans).toEqual([]);
+    });
+
     it("行き止まりの端は、近くの道につなぐ(データの切れ目)", () => {
       // 県道の南の端が、1号の 40m 北で途切れている
       const stub = straight("s", ["22-160"], [140.02, 38.00036], [140.02, 38.01]);
