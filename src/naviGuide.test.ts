@@ -196,7 +196,9 @@ describe("ほぼまっすぐの分かれ道・データに無い道との交差�
     expect(run(270, [264, 276])).toEqual([]);
   });
   it("データに無い道がまっすぐ続く交差点(bends)で曲がるとき、左折と言う。印が無ければ言えない", () => {
-    expect(run(180, [], { links: [], bends: [J] })).toEqual(["左折、国道1号"]);
+    expect(run(180, [], { links: [], bends: [[...J, 270]] })).toEqual(["左折、国道1号"]);
+    // 交わる道がまっすぐ続いていない(カーブの途中の脇道)なら言わない
+    expect(run(180, [], { links: [], bends: [[...J, 0]] })).toEqual([]);
     expect(run(180, [], { links: [] })).toEqual([]);
   });
 });
