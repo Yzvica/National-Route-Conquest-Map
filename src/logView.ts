@@ -522,7 +522,7 @@ export function roadKmView(routes: PassedRoute[] | null | undefined, list: RoadK
     <tbody>${list
       .map((k) => `<tr><td>${DATASET_LABELS[k.kind]}</td><td>${km(k.m)} km</td>${known ? `<td>${km(k.newM ?? 0)} km</td>` : ""}</tr>`)
       .join("")}</tbody></table>
-    <p class="muted">新規開拓は、このログで初めて通った距離です(振り返りの開拓距離と同じ数え方で、上下線のある道はどちらかを走れば両方。同じ日の前のログで通った所は除く)。点線国道・旧道は入れていません。</p>`;
+    <p class="muted">新規開拓は、このログで初めて通った距離です(振り返りの開拓距離と同じ数え方で、上下線のある道はどちらかを走れば両方。同じ日の前のログで通った所は除く)。点線国道・旧道は入れていません。国道の番号が付いた自動車専用道路(横浜横須賀道路など)は、この表では高速道路だけに数えます。</p>`;
 }
 
 /**
