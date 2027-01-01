@@ -74,4 +74,17 @@ describe("道路の種類ごとの距離", () => {
     expect(sumRoadKm([a, a]).find((k) => k.kind === "kokudo")).toEqual({ kind: "kokudo", m: 5000, newM: 3000 });
     expect(sumRoadKm([a, roadKm(base, null)])[0].newM).toBeUndefined();
   });
+
+  it("高速と国道・県道の両方のデータにある道は、緑の標識の道なら高速、ほかの有料道路なら国道・県道にだけ数える", () => {
+    const k = data("kokudo", [seg("w1-0", 1000, { cats: ["bypass"] }), seg("w2-0", 500, { cats: ["bypass"] }), seg("w3-0", 200)]);
+    const e = data("expressway", [seg("w1-0", 1000, { cats: ["motorroad"] }), seg("w2-0", 500, { cats: ["toll"] }), seg("w4-0", 300, { cats: ["motorroad"] }), seg("w5-0", 70, { cats: ["toll"] })]);
+    const p = data("prefroad", [seg("p4-0", 300)]);
+    const all = new Map(["w1-0", "w2-0", "w3-0", "w4-0", "w5-0", "p4-0"].map((id) => [id, 1]));
+    const day = new Map<string, PassDates>([...all.keys()].map((id) => [id, ["2026-12-13", "2026-12-13"]]));
+    const list = roadKm(roadKmBase(all, [["kokudo", k], ["expressway", e], ["prefroad", p]], day, "2026-12-13"), []);
+    expect(list).toEqual([
+      { kind: "expressway", m: 1370, newM: 1370 },
+      { kind: "kokudo", m: 700, newM: 700 },
+    ]);
+  });
 });
