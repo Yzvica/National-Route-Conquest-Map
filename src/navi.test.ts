@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXP_PREFIX, FREE_REF, FRESH_BONUS, PREF_WEIGHT, RoadGraph, freshWeight, roadKey, type RoadInfo, roadWeight, compareRef, dist, googleMapsUrl, linksText, planNavi, segmentsIn, type NaviPlan } from "./navi";
+import { EXP_PREFIX, FREE_REF, FRESH_BONUS, PREF_WEIGHT, RoadGraph, avoidTollWeight, freshWeight, roadKey, type RoadInfo, roadWeight, compareRef, dist, googleMapsUrl, linksText, planNavi, segmentsIn, tollsOnPath, type NaviPlan } from "./navi";
 import type { LonLat, Segment } from "./types";
 
 // 緯度38度付近で、経度 0.001 度 ≒ 88m、緯度 0.001 度 ≒ 111m
@@ -496,5 +496,41 @@ describe("同じ道の行き帰りを避ける", () => {
     const fresh = (s: Segment) => (s.routes[0] === "2" ? 1 : 0);
     const g = new RoadGraph([...r1, ...r2], { weight: freshWeight(roadWeight, fresh, FRESH_BONUS.strong), baseWeight: roadWeight });
     expect(ok(planNavi(g, pts, { avoidReuse: true })).routes).toEqual(["2", "1"]);
+  });
+});
+
+describe("有料の道を避ける", () => {
+  // 西→東へ: 有料の自動車専用道(国道1号、約8.8km)と、北へ膨らむ下道の国道1号(約9.7km)
+  const toll = straight("t", ["1"], [140.0, 38.0], [140.1, 38.0], { cats: ["bypass"], name: "有料バイパス", toll: true });
+  const plain = [
+    ...straight("p1", ["1"], [140.0, 38.0], [140.02, 38.012]),
+    ...straight("p2", ["1"], [140.02, 38.012], [140.08, 38.012]),
+    ...straight("p3", ["1"], [140.08, 38.012], [140.1, 38.0]),
+  ];
+  const pts = [
+    { lon: 140.0, lat: 38.0 },
+    { lon: 140.1, lat: 38.0 },
+  ];
+  const weight = avoidTollWeight(roadWeight);
+
+  it("下道があれば下道を通る", () => {
+    // 避けないと有料の道
+    expect(tollsOnPath(ok(planNavi(new RoadGraph([...toll, ...plain]), pts)))).toMatchObject([{ name: "有料バイパス" }]);
+    const plan = ok(planNavi(new RoadGraph([...toll, ...plain], { weight, baseWeight: weight }), pts));
+    expect(tollsOnPath(plan)).toEqual([]);
+    expect(plan.length / 1000).toBeGreaterThan(9.4);
+  });
+
+  it("有料の道しかなければ通り、通った長さがわかる", () => {
+    const plan = ok(planNavi(new RoadGraph(toll, { weight, baseWeight: weight }), pts));
+    const [t] = tollsOnPath(plan);
+    expect(t.name).toBe("有料バイパス");
+    expect(t.len / plan.length).toBeCloseTo(1, 1);
+  });
+
+  it("無料の自動車専用道はそのまま通る", () => {
+    const free = toll.map((s) => ({ ...s, toll: undefined, name: "無料バイパス" }));
+    const plan = ok(planNavi(new RoadGraph([...free, ...plain], { weight, baseWeight: weight }), pts));
+    expect(plan.length / 1000).toBeLessThan(9);
   });
 });

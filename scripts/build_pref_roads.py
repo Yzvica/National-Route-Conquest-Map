@@ -42,7 +42,7 @@ import shapely
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from add_prefectures import PREFS, load_prefectures, locate  # noqa: E402
 from build_expressways import find_pairs  # noqa: E402
-from build_routes import NOT_ROADS, SEGMENT_LENGTH, SIMPLIFY_METERS, dist, rnd, simplify, split_line  # noqa: E402
+from build_routes import NOT_ROADS, SEGMENT_LENGTH, SIMPLIFY_METERS, dist, is_toll, rnd, simplify, split_line  # noqa: E402
 
 # network=JP:prefectural:<ローマ字> のローマ字 → 都道府県コード
 ROMAJI = [
@@ -250,6 +250,7 @@ class Ways(osmium.SimpleHandler):
             "weak": weak,
             "oneway": oneway in ("yes", "-1"),
             "tunnel": tags.get("tunnel") not in (None, "no"),
+            "toll": is_toll(tags),
             "name": name,
             "nick": nickname(tags),
         })
@@ -428,6 +429,8 @@ def build(ways: list[dict], shapes: dict[int, shapely.Geometry], wiki: dict | No
         seg = {"id": sid, "routes": keys, "len": length, "coords": [rnd(p) for p in simplify(piece, SIMPLIFY_METERS)]}
         if w["nick"]:
             seg["name"] = w["nick"]
+        if w["toll"]:
+            seg["toll"] = True
         if w["tunnel"]:
             tid = f"pt{w['id']}"
             seg["tunnel"] = tid

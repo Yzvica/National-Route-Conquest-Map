@@ -238,6 +238,11 @@ def is_bypass_name(tags: dict) -> bool:
     return any("バイパス" in tags.get(k, "") for k in ("name", "official_name", "loc_name", "alt_name"))
 
 
+def is_toll(tags: dict) -> bool:
+    """普通車が有料の道か(横浜横須賀道路など)。ナビが「高速も使う」以外で避けるための印"""
+    return tags.get("toll:motorcar", tags.get("toll")) == "yes"
+
+
 def parse_refs(ref: str) -> list[str]:
     """"1;8" のような併記は分け、"E9" のような高速道路の路線記号は除く"""
     parts = (p.strip().replace("号", "") for p in ref.split(";"))
@@ -329,6 +334,8 @@ def build(osm: dict) -> dict:
             if "dotted" in cats:
                 # 点線国道は種類を残して、あとで確認できるようにする
                 seg["hw"] = tags.get("highway", "none")
+            if is_toll(tags):
+                seg["toll"] = True
             if nick:
                 # 区間の通称(画面の国道の詳細に一覧で出す)
                 seg["name"] = nick
