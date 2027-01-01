@@ -180,9 +180,10 @@ jobs:
               osmium tags-filter japan.osm.pbf "r/network=JP:prefectural*" w/highway=primary,secondary,tertiary -o prefroad.osm.pbf
             fi
             osmium tags-filter japan.osm.pbf w/highway=motorway_link,trunk_link,primary_link,secondary_link,tertiary_link -o links.osm.pbf
+            osmium tags-filter japan.osm.pbf w/highway=primary,secondary,tertiary,unclassified,residential -o cross.osm.pbf
             python3 scripts/add_junctions.py --routes routes.json --prefroads prefroads \
-              --ways kokudo.osm.pbf expressway.osm.pbf prefroad.osm.pbf --links links.osm.pbf
-            rm links.osm.pbf
+              --ways kokudo.osm.pbf expressway.osm.pbf prefroad.osm.pbf --links links.osm.pbf --cross cross.osm.pbf
+            rm links.osm.pbf cross.osm.pbf
           fi
           if [ -d prefroads ]; then
             tar -czf prefroads.tar.gz prefroads

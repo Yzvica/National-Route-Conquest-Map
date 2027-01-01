@@ -224,6 +224,8 @@ export function dist(a: LonLat, b: LonLat): number {
 
 /** 長い辺は細かく切る(経由地や選んだ点を、辺の途中にも置けるように) */
 const STEP = 100;
+/** データに無い道が「まっすぐ続いている」とみなす向きの差(度) */
+const BEND_AHEAD = 40;
 /** 立体交差では国道どうしが点を共有しないので、近く(この距離 m 以内)の別の国道とつなぐ */
 const LINK_DIST = 120;
 /**
@@ -315,11 +317,14 @@ export interface RoadGraphOptions {
   expressway?: ExpresswayExtras;
   /**
    * 交わる所が点を共有しているデータ(scripts/add_junctions.py で作ったもの。データの topology が 1)。
-   * links はランプでつながる所 [出る点の経度, 緯度, 入る点の経度, 緯度, 長さ m]。
+   * links はランプでつながる所 [出る点の経度, 緯度, 入る点の経度, 緯度, 長さ m, (途中の点の経度, 緯度)…]。
+   * bends は、道が折れていてデータに無い道(市道など)と交わる交差点 [経度, 緯度, 無い道が続く向き(方位の度)…]。その向きへ進んで来たとき、曲がる案内を出す所として交差点に数える。
    * 指定すると、近くの別の道を「つなぎ」でつなぐのは行き止まりの点だけにする
    */
-  topology?: { links: number[][] };
+  topology?: { links: number[][]; bends?: number[][] };
 }
+
+const nodeKey = (lon: number, lat: number) => `${Math.round(lon * 1e5)},${Math.round(lat * 1e5)}`;
 
 /** 国道のデータから作った道のつながり */
 export class RoadGraph {
@@ -332,6 +337,8 @@ export class RoadGraph {
   private readonly expNode: boolean[] = [];
   /** 区間(データの道)の上の点 */
   private readonly segNode: boolean[] = [];
+  /** 道が折れていて、データに無い道と交わる交差点 */
+  private readonly bendNode = new Map<number, number[]>();
   /** 点の道の向き(0〜180 度。南北が 0)と、つながるデータの道の辺の数(近くの道とのつなぎを決めるのに使う) */
   private readonly nodeDir: number[] = [];
   private readonly nodeDeg: number[] = [];
@@ -372,6 +379,10 @@ export class RoadGraph {
     if (opts.topology) {
       this.linkNearby(END_LINK_DIST, true);
       this.addLinks(opts.topology.links);
+      for (const [lon, lat, ...dirs] of opts.topology.bends ?? []) {
+        const i = this.ids.get(nodeKey(lon, lat));
+        if (i !== undefined) this.bendNode.set(i, dirs);
+      }
     } else this.linkNearby(LINK_DIST, false);
     if (opts.expressway) this.chargeSharedEntries();
     if (opts.free) this.linkEnds();
@@ -785,7 +796,7 @@ export class RoadGraph {
   }
 
   private node(p: LonLat, routes: string[], exp = false, seg = true): number {
-    const key = `${Math.round(p[0] * 1e5)},${Math.round(p[1] * 1e5)}`;
+    const key = nodeKey(p[0], p[1]);
     let i = this.ids.get(key);
     if (i === undefined) {
       i = this.lon.length;
@@ -824,11 +835,25 @@ export class RoadGraph {
 
   /** ランプでつながる所。両端がデータの道の点にあるものだけ(点は add_junctions.py が区間に入れてある) */
   private addLinks(links: number[][]) {
-    for (const [x1, y1, x2, y2, len] of links) {
+    for (const [x1, y1, x2, y2, len, ...via] of links) {
       const a = this.ids.get(`${Math.round(x1 * 1e5)},${Math.round(y1 * 1e5)}`);
       const b = this.ids.get(`${Math.round(x2 * 1e5)},${Math.round(y2 * 1e5)}`);
       if (a === undefined || b === undefined || a === b || this.expNode[a] || this.expNode[b]) continue;
-      this.adj[a].push({ to: b, w: len + RAMP_COST, seg: SEG_LINK });
+      // ランプの形の点。ほかの道や一般道とつながらないよう、共有しない「ランプだけの点」にする
+      const mid: number[] = [];
+      for (let k = 0; k + 1 < via.length; k += 2) {
+        mid.push(this.lon.length);
+        this.lon.push(via[k]);
+        this.lat.push(via[k + 1]);
+        this.adj.push([]);
+        this.nodeRoutes.push(new Set());
+        this.expNode.push(true);
+        this.segNode.push(false);
+      }
+      const ns = [a, ...mid, b];
+      const ds = ns.slice(1).map((n, k) => dist(this.pos(ns[k]), this.pos(n)));
+      const sum = ds.reduce((x, d) => x + d, 0) || 1;
+      ds.forEach((d, k) => this.adj[ns[k]].push({ to: ns[k + 1], w: (len * d) / sum + (k ? 0 : RAMP_COST), seg: SEG_LINK }));
     }
   }
 
@@ -906,9 +931,20 @@ export class RoadGraph {
     return out;
   }
 
+  /** 道筋の i 番目の点で、いま進んで来た向きのまま、データに無い道がまっすぐ続いているか(bends) */
+  private goesStraightOn(nodes: number[], i: number): boolean {
+    const dirs = this.bendNode.get(nodes[i]);
+    if (!dirs) return false;
+    const here = this.pos(nodes[i]);
+    let k = i - 1;
+    while (k > 0 && dist(this.pos(nodes[k]), here) < 20) k--;
+    const head = bearingOf(this.pos(nodes[k]), here);
+    return dirs.some((d) => Math.abs(norm180(d - head)) <= BEND_AHEAD);
+  }
+
   /**
    * 道筋の点のうち交差点(つながる点が3つ以上)の添字。辺は向き付きなので、入ってくる辺も数える。
-   * 一般道の仮の辺(データにない道)は数えない
+   * 一般道の仮の辺(データにない道)は数えない。データに無い道と交わる所で道が折れている交差点(bends)も入れる
    */
   junctionsOf(nodes: number[]): number[] {
     const want = new Map<number, Set<number>>();
@@ -921,7 +957,7 @@ export class RoadGraph {
       }
     const out: number[] = [];
     nodes.forEach((n, i) => {
-      if (i > 0 && i < nodes.length - 1 && want.get(n)!.size >= 3) out.push(i);
+      if (i > 0 && i < nodes.length - 1 && (want.get(n)!.size >= 3 || this.goesStraightOn(nodes, i))) out.push(i);
     });
     return out;
   }

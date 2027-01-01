@@ -368,6 +368,7 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel, closures: W
   // 交わる所が点を共有しているデータ(読んだ全部が topology のとき)なら、交差点とランプでだけ曲がる
   let topo = !!data.topology;
   const links: number[][] = [...(data.links ?? [])];
+  const bends: number[][] = [...(data.bends ?? [])];
   if (m === "exp") {
     const ex = await expresswayIn(expBboxOf(points));
     // 国道の自動車専用道路(高速道路のデータにもある同じ道)は、高速道路として扱う(ランプでだけ乗り降りする)
@@ -385,6 +386,7 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel, closures: W
       if (!d) continue;
       topo &&= !!d.topology;
       for (const l of d.links ?? []) links.push(l);
+      for (const b of d.bends ?? []) bends.push(b);
       for (const [ref, r] of Object.entries(d.routes)) if (r.name) prefNames.set(ref, r.name);
       // 県境の道は両方のファイルにある
       for (const s of segmentsIn(d.segments, box))
@@ -402,7 +404,7 @@ async function graphFor(data: RouteData, m: NaviMode, f: FreshLevel, closures: W
     expressway,
     weight,
     baseWeight: avoid(roadWeight),
-    topology: topo ? { links } : undefined,
+    topology: topo ? { links, bends } : undefined,
   });
   graphCache = { data, box: key, mode: m, fresh: f, cov, closed, graph };
   return graph;

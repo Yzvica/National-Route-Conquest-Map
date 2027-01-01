@@ -148,6 +148,41 @@ export function isFork(path: LonLat[], acc: number[], m: number, angle: number, 
   });
 }
 
+/** ほぼまっすぐ分かれる所(高架の本線と側道・無料の自動車専用道の出口)で、前へ進む道とみなす向き(度)と、分かれたとみなす向きの差(度)・横の開き(m) */
+const SPLIT_AHEAD = 35;
+const SPLIT_APART = 1.5;
+const SPLIT_GAP = 3;
+
+/**
+ * ほぼまっすぐ2つに分かれる所で、道筋がどちら側か(1: 右 / -1: 左 / 0: 分かれていない・両側に分かれる)。
+ * 高架の本線と側道のように、どちらも数度しか曲がらない所は isFork では拾えず、そのまま別の道へ入ってしまう
+ * (2027-01-01 の走行: 国道16号の保土ヶ谷バイパスの出口、環状2号線の側道)。
+ * 道筋とほかの道を、交差点から同じ距離の所で比べる
+ */
+export function splitSide(path: LonLat[], acc: number[], m: number, branches: LonLat[]): number {
+  if (!branches.length) return 0;
+  const p = pointAt(path, acc, m);
+  const a = pointAt(path, acc, m - ARM);
+  if (dist(a, p) < 1) return 0;
+  const inB = bearing(a, p);
+  let side = 0;
+  for (const q of branches) {
+    const rel = norm(bearing(p, q) - inB);
+    if (Math.abs(rel) > SPLIT_AHEAD) continue;
+    const len = dist(p, q);
+    const mine = pointAt(path, acc, m + len);
+    if (dist(p, mine) < 1) continue;
+    const own = norm(bearing(p, mine) - inB);
+    if (Math.abs(own) > SPLIT_AHEAD) continue;
+    const diff = norm(own - rel);
+    if (Math.abs(diff) < SPLIT_APART || len * Math.sin(Math.abs(diff) * RAD) < SPLIT_GAP) continue;
+    const s = Math.sign(diff);
+    if (side && side !== s) return 0;
+    side = s;
+  }
+  return side;
+}
+
 /** 曲がり方の言葉 */
 export function turnWord(angle: number): string {
   const a = Math.abs(angle);
@@ -321,8 +356,10 @@ export function buildGuide(plan: NaviPlan, name: string, routeName: (ref: string
     const sp = spans.find((s) => m >= s.from - 1 && m < s.to);
     const nm = nameOf(sp?.ref);
     if (Math.abs(angle) < TURN_ANGLE) {
-      if (!isFork(path, acc, m, angle, plan.junctionBranches?.[j] ?? [])) return;
-      const w = angle > 0 ? "右方向" : "左方向";
+      const branches = plan.junctionBranches?.[j] ?? [];
+      const side = isFork(path, acc, m, angle, branches) ? Math.sign(angle) : splitSide(path, acc, m, branches);
+      if (!side) return;
+      const w = side > 0 ? "右方向" : "左方向";
       cands.push({ m, kind: "turn", angle, text: nm ? `${w}、${nm}` : w, road: nm, rank: 1 + Math.abs(angle) / 1000 });
       return;
     }

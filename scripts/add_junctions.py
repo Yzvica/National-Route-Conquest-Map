@@ -10,16 +10,20 @@ build_routes.py / build_pref_roads.py は道を 200m ほどに切って点を間
   1. 別の道と共有している点(交差点)が区間の途中で間引かれていたら、区間の点に戻す。
      → 交わる道どうしは同じ座標の点を持つので、ナビはその点でだけ曲がれる。
   2. ランプ(highway=*_link)だけを通って別の道に行ける所を links に書く(立体交差の IC など)。
-     要素は [出る点の経度, 緯度, 入る点の経度, 緯度, ランプの長さ m]。ランプの向き(oneway)に従う。
+     要素は [出る点の経度, 緯度, 入る点の経度, 緯度, ランプの長さ m, (途中の点の経度, 緯度)…]。ランプの向き(oneway)に従う。
   3. 交差点の手前の車線(OSM の turn:lanes)を、道の終わりの区間に書く(tl: 点の並びの向きに進むとき、
      tlb: 逆向きに進むとき)。turn:lanes は道(way)の終わりの交差点での車線なので、道の最後の区間にだけ付ける。
      値は左の車線から「|」で区切り、1つの車線の向きは「;」で区切る(例 "left|through|through;right")。
      タグのない道が多いので、ある所だけ。ナビ(src/naviGuide.ts)が案内に車線を付ける
-  4. データの先頭に "topology": 1 を付ける(この処理をしたデータの印。ナビは印のあるデータだけ新しい方法でつなぐ)。
+  4. 道が折れていて、データに無い道(市道など)と交わる交差点を bends に書く(要素は [経度, 緯度, 無い道がまっすぐ続く向き(方位の度)…])。同じ路線のまま
+     曲がる所でも、データに無い道がまっすぐ続いていると案内が無いと間違えるため(--cross を渡したときだけ。
+     2027-01-01 町田市の金井一丁目: 都道3号は左折、まっすぐは市道)。
+  5. データの先頭に "topology": 1 を付ける(この処理をしたデータの印。ナビは印のあるデータだけ新しい方法でつなぐ)。
 
   python3 scripts/add_junctions.py --routes routes.json --prefroads prefroads \\
-      --ways kokudo.osm.pbf expressway.osm.pbf prefroad.osm.pbf --links links.osm.pbf
+      --ways kokudo.osm.pbf expressway.osm.pbf prefroad.osm.pbf --links links.osm.pbf --cross cross.osm.pbf
 
+cross.osm.pbf は osmium tags-filter japan.osm.pbf w/highway=primary,secondary,tertiary,unclassified,residential で作る。
 links.osm.pbf は osmium tags-filter japan.osm.pbf w/highway=motorway_link,trunk_link,primary_link,secondary_link,tertiary_link で作る。
 点線国道・海上区間・旧道(ナビで通らない道)は対象にしない。
 """
@@ -45,9 +49,18 @@ SKIP_CATS = {"dotted", "ferry", "old"}
 INSERT_DIST = 5.0
 # ランプとしてたどる長さの上限(m)
 LINK_MAX = 2500.0
+# ランプの線の形を残す細かさ(m)。まっすぐな線だけにすると、長いランプで走っている所が道筋から 50m 離れて「外れました」になる
+LINK_SIMPLIFY = 3
 LINK_HIGHWAYS = {"motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"}
 # 同じ2つの道が、ランプの端からこの距離(m)以内の交差点でつながっていれば、そのランプは書かない(交差点の右左折レーンなど)
 REDUNDANT = 300.0
+# 道が折れているとみなす角度(度)の下限と上限(これ以上は折り返し)と、向きを測る長さ(m)
+BEND_MIN = 30.0
+BEND_MAX = 150.0
+BEND_ARM = 25.0
+# データに無い道が「まっすぐ続いている」とみなす向きの差(度)。まっすぐ続く道が無い山道のカーブまで案内しないように
+BEND_AHEAD = 35.0
+CROSS_HIGHWAYS = {"primary", "secondary", "tertiary", "unclassified", "residential"}
 
 
 def way_of(sid: str) -> int:
@@ -157,6 +170,76 @@ class LinkWays(osmium.SimpleHandler):
             self.ways.append((nodes, d))
 
 
+class CrossNodes(osmium.SimpleHandler):
+    """道が折れている点(cands。点 → 曲がらずに進む向き)のうち、データに無い道(known に無い way)がその向きに続くもの"""
+
+    def __init__(self, cands: dict[int, set[float]], known: set[int]) -> None:
+        super().__init__()
+        self.cands = cands
+        self.known = known
+        self.hit: dict[int, set[int]] = defaultdict(set)
+
+    def way(self, w: osmium.osm.Way) -> None:
+        if w.id in self.known or w.tags.get("highway") not in CROSS_HIGHWAYS or w.tags.get("area") == "yes":
+            return
+        if not any(n.ref in self.cands for n in w.nodes):
+            return
+        nodes = [(n.ref, n.lon, n.lat) for n in w.nodes if n.location.valid()]
+        ow = w.tags.get("oneway")
+        for i, (n, _, _) in enumerate(nodes):
+            for step in (1, -1):
+                # 一方通行で入れない向きは除く
+                if n not in self.cands or (ow in ("yes", "true", "1") and step < 0) or (ow == "-1" and step > 0):
+                    continue
+                a = arm(nodes, i, step)
+                if a is not None and any(abs((a - b + 180) % 360 - 180) <= BEND_AHEAD for b in self.cands[n]):
+                    self.hit[n].add(round(a) % 360)
+
+
+def arm(nodes: list[tuple[int, float, float]], i: int, step: int) -> float | None:
+    """道の i 番目の点から、道に沿って BEND_ARM m(道が短ければ端まで)進んだ所への方位(度)"""
+    _, lon, lat = nodes[i]
+    k = i
+    while 0 <= k + step < len(nodes):
+        k += step
+        if dist((lon, lat), nodes[k][1:]) >= BEND_ARM:
+            break
+    if k == i or dist((lon, lat), nodes[k][1:]) < 3:
+        return None
+    dx = (nodes[k][1] - lon) * math.cos(math.radians(lat))
+    return math.degrees(math.atan2(dx, nodes[k][2] - lat))
+
+
+def find_bends(ways: dict[int, list[tuple[int, float, float]]], keys: dict[int, set[str]]) -> dict[int, set[float]]:
+    """同じ路線が BEND_MIN 度以上折れている点(道の途中と、同じ路線の道どうしのつなぎ目)と、そこで曲がらずに進む向き(両方向)"""
+    arms: dict[int, list[tuple[int, float]]] = defaultdict(list)
+    out: dict[int, set[float]] = defaultdict(set)
+
+    def bent(a: float, b: float) -> bool:
+        turn = 180 - abs((a - b + 180) % 360 - 180)
+        return BEND_MIN <= turn <= BEND_MAX
+
+    for w, nodes in ways.items():
+        last = len(nodes) - 1
+        if last < 1:
+            continue
+        for i, (n, _, _) in enumerate(nodes):
+            if 0 < i < last:
+                a, b = arm(nodes, i, -1), arm(nodes, i, 1)
+                if a is not None and b is not None and bent(a, b):
+                    out[n] |= {a + 180, b + 180}
+            else:
+                a = arm(nodes, i, 1 if i == 0 else -1)
+                if a is not None:
+                    arms[n].append((w, a))
+    for n, xs in arms.items():
+        for k, (v, a) in enumerate(xs):
+            for w, b in xs[k + 1:]:
+                if bent(a, b) and keys[v] & keys[w]:
+                    out[n] |= {a + 180, b + 180}
+    return out
+
+
 def point_edge(p: tuple[float, float], a: list[float], b: list[float]) -> tuple[float, float]:
     """点 p から線分 a-b までの距離(m)と、線分の上の位置(0〜1)"""
     kx = 111_320 * math.cos(math.radians(p[1]))
@@ -167,6 +250,16 @@ def point_edge(p: tuple[float, float], a: list[float], b: list[float]) -> tuple[
     length = dx * dx + dy * dy
     t = 0.0 if length == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / length))
     return math.hypot(ax + t * dx, ay + t * dy), t
+
+
+def simplify(pts: list[tuple[float, float]], tol: float) -> list[tuple[float, float]]:
+    """線の形を tol m 以内のずれで間引く(両端は残す)"""
+    if len(pts) <= 2:
+        return pts
+    far, at = max((point_edge(pts[i], pts[0], pts[-1])[0], i) for i in range(1, len(pts) - 1))
+    if far <= tol:
+        return [pts[0], pts[-1]]
+    return simplify(pts[:at + 1], tol)[:-1] + simplify(pts[at:], tol)
 
 
 def insert_point(segs: list[dict], p: tuple[float, float]) -> int:
@@ -209,6 +302,7 @@ def main() -> None:
     ap.add_argument("--prefroads", type=Path, help="都道府県道のフォルダ(NN.json を書き換える)")
     ap.add_argument("--ways", nargs="+", required=True, help="道の形を読む .osm.pbf(国道・自動車専用道路・都道府県道)")
     ap.add_argument("--links", help="ランプ(highway=*_link)の .osm.pbf")
+    ap.add_argument("--cross", help="データに無い道も入った .osm.pbf(道が折れている交差点 bends を探す)")
     args = ap.parse_args()
 
     paths = [args.routes]
@@ -270,6 +364,7 @@ def main() -> None:
 
     # ランプでつながる所
     links: list[tuple[int, int, float]] = []
+    link_via: dict[tuple[int, int], list[tuple[float, float]]] = {}
     if args.links:
         lw = LinkWays()
         lw.apply_file(args.links, locations=True, idx="flex_mem")
@@ -302,6 +397,7 @@ def main() -> None:
         for r in starts:
             kr = keys_at(r)
             best = {r: 0.0}
+            prev: dict[int, int] = {}
             heap = [(0.0, r)]
             while heap:
                 d, u = heapq.heappop(heap)
@@ -314,11 +410,16 @@ def main() -> None:
                         found += 1
                         if not redundant(r, u, kr, ku):
                             links.append((r, u, d))
+                            path = [u]
+                            while path[-1] != r:
+                                path.append(prev[path[-1]])
+                            link_via[(r, u)] = simplify([pos[n] for n in reversed(path)], LINK_SIMPLIFY)[1:-1]
                     continue
                 for v, length in adj.get(u, ()):
                     nd = d + length
                     if nd <= LINK_MAX and nd < best.get(v, math.inf):
                         best[v] = nd
+                        prev[v] = u
                         heapq.heappush(heap, (nd, v))
         print(f"ランプ {len(lw.ways)} 本 / ランプで別の路線に行ける所 {found} か所(交差点のそばを除いて {len(links)} か所)",
               file=sys.stderr)
@@ -326,6 +427,18 @@ def main() -> None:
             for n in (r, u):
                 for w in interior.get(n, ()):
                     to_insert[n].add(w)
+
+    # 道が折れていて、データに無い道と交わる交差点
+    bends: dict[int, set[int]] = {}
+    if args.cross:
+        cands = find_bends(h.nodes, way_keys)
+        cn = CrossNodes(cands, wanted)
+        cn.apply_file(args.cross, locations=True, idx="flex_mem")
+        bends = cn.hit
+        for n in bends:
+            for w in interior.get(n, ()):
+                to_insert[n].add(w)
+        print(f"道が折れている点 {len(cands)} か所 / うちデータに無い道がまっすぐ続く所 {len(bends)} か所", file=sys.stderr)
 
     # 区間に点を戻す
     for p, d in files.items():
@@ -346,7 +459,10 @@ def main() -> None:
         else:
             mine = [x for x in links if any(w in ws for w in node_ways[x[0]] + node_ways[x[1]])]
         d["topology"] = 1
-        d["links"] = [[*rnd(pos[r]), *rnd(pos[u]), round(length)] for r, u, length in mine]
+        d["links"] = [[*rnd(pos[r]), *rnd(pos[u]), round(length), *(x for q in link_via[(r, u)] for x in rnd(q))]
+                      for r, u, length in mine]
+        if args.cross:
+            d["bends"] = [[*rnd(pos[n]), *sorted(bends[n])] for n in sorted(bends) if any(w in ws for w in node_ways[n])]
         p.write_text(json.dumps(d, ensure_ascii=False, separators=(",", ":")))
         print(f"  {p.name}: 戻した点 {added} / ランプ {len(mine)} / 車線 {laned}", file=sys.stderr)
 
