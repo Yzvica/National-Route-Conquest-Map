@@ -283,6 +283,40 @@ describe("都道府県道と一般道", () => {
     expect(none.freeLegs.length).toBe(0);
   });
 
+  it("一般道がつなぎ目の点より先にデータの道へ出るときは、その点まで行って戻らずに、出た所で乗り換える", () => {
+    const line = straight("a", ["1"], [140.0, 38.0], [140.057, 38.0]);
+    const home = { lon: 140.02, lat: 38.006 };
+    const far = { lon: 140.057, lat: 38.0 };
+    // 家からの道は、つなぎ目の点より 400m ほど東で1号に出る(1号を西へ進んでつなぎ目の点に着く)
+    const join = 0.0046;
+    const run = (segs: Segment[], pts: { lon: number; lat: number }[], coords: (a: LonLat, b: LonLat) => LonLat[]) => {
+      const g = new RoadGraph(segs, { free: true });
+      const first = ok(planNavi(g, pts, { free: true }));
+      const { a, b } = first.freeLegs[0];
+      return { plan: ok(planNavi(g, pts, { free: true, roads: new Map([[roadKey(a, b), { dist: 1100, coords: coords(a, b) }]]) })), a, b };
+    };
+    // 道筋の中で、進む向きがほぼ逆になる所の数
+    const turns = (p: NaviPlan) => p.path.filter((q, i) => {
+      if (!i || i === p.path.length - 1) return false;
+      const [a, b] = [p.path[i - 1], p.path[i + 1]];
+      const [ux, uy, vx, vy] = [q[0] - a[0], q[1] - a[1], b[0] - q[0], b[1] - q[1]];
+      return (ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) || 1) < -0.9;
+    }).length;
+    const out = (a: LonLat, b: LonLat): LonLat[] => [a, [b[0] + join, 38.006], [b[0] + join, 38.00005], [b[0] + join / 2, 38.00005], b];
+    const start = run(line, [home, far], out);
+    expect(turns(start.plan)).toBe(0);
+    expect(start.plan.path.some((q) => dist(q, [start.b[0] + join, 38.0]) < 1)).toBe(true);
+    expect(start.plan.path.some((q) => dist(q, start.b) < 100)).toBe(false);
+    expect(start.plan.freeSpans.length).toBe(1);
+    // 逆向き(1号から家へ)も同じ
+    const goal = run(line, [far, home], (a, b) => out(b, a).reverse());
+    expect(turns(goal.plan)).toBe(0);
+    expect(goal.plan.path.some((q) => dist(q, goal.a) < 100)).toBe(false);
+    // 一方通行の道では直さない(反対車線へは曲がって出られないことがある)
+    const one = run(line.map((s) => ({ ...s, oneway: true })), [home, far], out);
+    expect(turns(one.plan)).toBe(1);
+  });
+
   it("一般道の道のりが遠回りとわかれば、データの道を通る", () => {
     // 1号の終わりと県道の始まりは 1.5km 離れていて、1号の途中から北へ回る国道2号(約6.6km)でもつながる
     const a = straight("a", ["1"], [140.0, 38.0], [140.057, 38.0]);
