@@ -1114,6 +1114,79 @@ function expandRoads(graph: RoadGraph, r: { nodes: number[]; edges: Edge[] }, le
     edges.push(e);
     nodes.push(e.to);
   });
+  return trimBacktrack(graph, nodes, edges);
+}
+
+/** 一般道の形の点が、データの道の上にあるとみなす距離(m) */
+const BACKTRACK_NEAR = 15;
+/** これより短い行き戻りは直さない(m) */
+const BACKTRACK_MIN = 5;
+/** 行き戻りを探す、データの道の長さ(m) */
+const BACKTRACK_MAX = 3000;
+
+/**
+ * 一般道とデータの道のつなぎ目の行き戻りをなくす。一般道は決まった点(データの道の点)につなぐので、
+ * 実際の道が先にデータの道へ出てからその点まで進むと、そこで折り返して同じ道を戻る形になり、U ターンの案内が出ていた。
+ * 一般道がデータの道に出た所(または離れる所)で、じかに乗り換える。
+ * 一方通行・上下線の分かれた道は、反対車線へは曲がって出られないことがあるので直さない
+ */
+function trimBacktrack(graph: RoadGraph, nodes: number[], edges: Edge[]): { nodes: number[]; edges: Edge[] } {
+  const isData = (e: Edge | undefined) => {
+    const s = e && e.seg >= 0 ? graph.segments[e.seg] : undefined;
+    return !!s && !s.pair && !s.oneway && !isExpSegment(s);
+  };
+  /** つなぎ目 at から step の向きにデータの道を、逆の向きに一般道をたどり、重なりの終わりを返す */
+  const overlap = (at: number, step: 1 | -1) => {
+    const edgeOf = (i: number, dir: 1 | -1) => edges[dir > 0 ? i : i - 1];
+    const road: { a: LonLat; b: LonLat; from: number; len: number }[] = [];
+    for (let i = at, sum = 0; isData(edgeOf(i, step)) && sum < BACKTRACK_MAX; i += step) {
+      const a = graph.pos(nodes[i]);
+      const b = graph.pos(nodes[i + step]);
+      const len = dist(a, b);
+      road.push({ a, b, from: sum, len });
+      sum += len;
+    }
+    let best: { free: number; data: number; q: LonLat; along: number } | undefined;
+    const back = -step as 1 | -1;
+    for (let i = at + back; i > 0 && i < nodes.length - 1 && edgeOf(i, back)?.seg === SEG_FREE; i += back) {
+      const p = graph.pos(nodes[i]);
+      const kx = Math.cos(p[1] * RAD);
+      let hit: { d: number; data: number; q: LonLat; along: number } | undefined;
+      road.forEach((r, k) => {
+        const vx = (r.b[0] - r.a[0]) * kx;
+        const vy = r.b[1] - r.a[1];
+        const t = Math.max(0, Math.min(1, ((p[0] - r.a[0]) * kx * vx + (p[1] - r.a[1]) * vy) / (vx * vx + vy * vy || 1)));
+        const q: LonLat = [r.a[0] + (r.b[0] - r.a[0]) * t, r.a[1] + (r.b[1] - r.a[1]) * t];
+        const d = dist(p, q);
+        const along = r.from + r.len * t;
+        // つなぎ目から離れていく向きにだけたどる
+        if (d <= BACKTRACK_NEAR && along >= (best?.along ?? 0) - 1 && (!hit || d < hit.d)) hit = { d, data: at + step * k, q, along };
+      });
+      if (!hit) break;
+      best = { free: i, data: hit.data, q: hit.q, along: hit.along };
+    }
+    return best && best.along >= BACKTRACK_MIN ? best : undefined;
+  };
+  for (let i = 1; i < nodes.length - 1; i++) {
+    const a = edges[i - 1];
+    const b = edges[i];
+    if (a.seg === SEG_FREE && isData(b)) {
+      const o = overlap(i, 1);
+      if (!o) continue;
+      const t = graph.addTempPoint(o.q);
+      nodes.splice(o.free, o.data - o.free + 1, t);
+      edges.splice(o.free - 1, o.data - o.free + 1, { to: t, w: 0, seg: SEG_FREE });
+      i = o.free;
+    } else if (isData(a) && b.seg === SEG_FREE) {
+      const o = overlap(i, -1);
+      if (!o) continue;
+      const t = graph.addTempPoint(o.q);
+      const last = edges[o.data - 1];
+      nodes.splice(o.data, o.free - o.data + 1, t);
+      edges.splice(o.data - 1, o.free - o.data + 1, { ...last, to: t });
+      i = o.data;
+    }
+  }
   return { nodes, edges };
 }
 
